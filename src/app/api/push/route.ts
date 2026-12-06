@@ -1,5 +1,5 @@
 import { after } from 'next/server';
-import { authenticate } from '@/lib/auth/principal';
+import { authenticate, forbidden } from '@/lib/auth/principal';
 import { databasePool } from '@/lib/postgres';
 import { isSameOrigin } from '@/lib/origin';
 import { CLOCK_EVENTS, dispatchPush, pushConfig, queueTest, validSubscription } from '@/lib/push';
@@ -16,6 +16,8 @@ async function handle(request: Request) {
       return Response.json({ error: 'Origine refusée.' }, { status: 403 });
     const principal = await authenticate(request);
     if (!principal) return Response.json({ error: 'Connexion requise.' }, { status: 401 });
+    if (principal.role !== 'admin')
+      return principal.finish(forbidden('ADMIN_REQUIRED', 'Accès réservé au responsable.'));
     const reply = (data: unknown, status = 200) =>
       principal.finish(Response.json(data, { status }));
     const config = pushConfig(principal.user.email);

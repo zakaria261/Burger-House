@@ -386,7 +386,6 @@ export function EmployeeForm({ submit, busy, error }: Props) {
           name: String(f.get('name')),
           role: String(f.get('role')),
           hourlyCost: Math.round(Number(f.get('cost')) * 100),
-          pin: String(f.get('pin')),
         });
       }}
     >
@@ -413,23 +412,12 @@ export function EmployeeForm({ submit, busy, error }: Props) {
       <p className="field-help">
         Ce montant sert aux estimations. Il ne crée pas de dépense dans le registre.
       </p>
-      <label>
-        Code personnel de pointage
-        <input
-          name="pin"
-          type="password"
-          inputMode="numeric"
-          pattern="[0-9]{4,6}"
-          minLength={4}
-          maxLength={6}
-          autoComplete="new-password"
-          placeholder="4 à 6 chiffres"
-          required
-        />
-      </label>
       <div className="info-box">
         <LockKeyhole size={18} />
-        <p>Communiquez ce code au salarié. Il est demandé à chaque pointage.</p>
+        <p>
+          Un code personnel sûr est généré à l’étape suivante. Il ne s’affiche qu’une fois : vous le
+          remettez au salarié, qui l’utilise sur le terminal du restaurant.
+        </p>
       </div>
       <ErrorMessage message={error} />
       <button className="button button-primary full" disabled={busy}>
@@ -492,9 +480,9 @@ export function ClockForm({
           aria-label="Code personnel"
           inputMode="numeric"
           autoComplete="off"
-          pattern="[0-9]{4,6}"
+          pattern="[0-9]{4,8}"
           minLength={4}
-          maxLength={6}
+          maxLength={8}
           value={pin}
           onChange={(e) => setPin(e.target.value)}
           placeholder="••••"

@@ -16,3 +16,20 @@ export function authorizedEmail(email: string) {
     .filter(Boolean)
     .includes(email.trim().toLowerCase());
 }
+function emails(name: string) {
+  return (process.env[name] ?? '')
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+}
+export type Role = 'admin' | 'staff';
+/** Shared staff account(s): clock-in terminal only, never the manager's data. */
+export function staffEmail(email: string) {
+  return emails('STAFF_EMAILS').includes(email.trim().toLowerCase());
+}
+/** An address listed as manager stays a manager; it never becomes a staff account. */
+export function roleForEmail(email: string): Role | null {
+  if (authorizedEmail(email)) return 'admin';
+  if (staffEmail(email)) return 'staff';
+  return null;
+}

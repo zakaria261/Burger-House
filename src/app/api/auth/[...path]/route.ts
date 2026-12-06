@@ -1,4 +1,4 @@
-import { authServer, authorizedEmail } from '@/lib/auth/server';
+import { authServer, roleForEmail } from '@/lib/auth/server';
 import { cookieToken, deviceCookie, revokeDevice } from '@/lib/auth/device';
 import { databasePool } from '@/lib/postgres';
 import { isSameOrigin } from '@/lib/origin';
@@ -24,7 +24,7 @@ async function handle(request: Request, context: { params: Promise<{ path: strin
       .clone()
       .json()
       .catch(() => null);
-    if (body?.email && !authorizedEmail(body.email))
+    if (body?.email && !roleForEmail(String(body.email)))
       return Response.json(
         { code: 'ACCESS_DENIED', message: 'Cette adresse n’est pas autorisée pour ce restaurant.' },
         { status: 403 },

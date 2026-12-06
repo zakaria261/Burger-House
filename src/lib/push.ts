@@ -4,7 +4,7 @@ import type { PoolClient, Pool } from 'pg';
 import type { Action, State } from './model';
 import { databasePool } from './postgres';
 import { authorizedEmail } from './auth/server';
-export const CLOCK_EVENTS = ['in', 'pause', 'resume', 'out'] as const;
+export { CLOCK_EVENTS } from './model';
 export function pushRecipients() {
   return [
     ...new Set(
@@ -52,7 +52,7 @@ export function validSubscription(value: unknown): value is webpush.PushSubscrip
   );
 }
 export async function enqueueClock(client: PoolClient, state: State, action?: Action) {
-  if (action?.type !== 'clock') return;
+  if (action?.type !== 'clock' && action?.type !== 'clock.terminal') return;
   const recipients = pushRecipients();
   if (!recipients.length || !pushConfig(recipients[0]).recipientConfigured) return;
   const employee = state.employees.find((e) => e.id === action.employeeId);

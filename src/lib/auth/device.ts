@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Pool } from 'pg';
+import type { Role } from './server';
 export type Principal = { id: string; email: string; name?: string };
 export const DEVICE_COOKIE = '__Host-bh-device';
 const age = 400 * 24 * 60 * 60;
@@ -20,12 +21,12 @@ export function parseDeviceToken(token?: string) {
 export function deviceCookie(token: string, clear = false) {
   return `${DEVICE_COOKIE}=${clear ? '' : token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${clear ? 0 : age}`;
 }
-export async function createDevice(db: Pool, user: Principal) {
+export async function createDevice(db: Pool, user: Principal, role: Role = 'admin') {
   const id = randomUUID();
   const token = id + '.' + randomBytes(32).toString('base64url');
   await db.query(
-    'INSERT INTO device_sessions(id,secret_hash,user_id,email,name) VALUES ($1,$2,$3,$4,$5)',
-    [id, parseDeviceToken(token)!.hash, user.id, user.email.toLowerCase(), user.name ?? null],
+    'INSERT INTO device_sessions(id,secret_hash,user_id,email,name,role) VALUES ($1,$2,$3,$4,$5,$6)',
+    [id, parseDeviceToken(token)!.hash, user.id, user.email.toLowerCase(), user.name ?? null, role],
   );
   return { id, token };
 }
@@ -33,7 +34,7 @@ export async function readDevice(db: Pool, token?: string) {
   const parsed = parseDeviceToken(token);
   if (!parsed) return null;
   const result = await db.query(
-    'SELECT id,secret_hash,user_id,email,name FROM device_sessions WHERE id=$1 AND revoked_at IS NULL',
+    'SELECT id,secret_hash,user_id,email,name,role FROM device_sessions WHERE id=$1 AND revoked_at IS NULL',
     [parsed.id],
   );
   const row = result.rows[0];
@@ -50,6 +51,7 @@ export async function readDevice(db: Pool, token?: string) {
   return {
     deviceId: row.id as string,
     user: { id: row.user_id, email: row.email, name: row.name ?? undefined } as Principal,
+    role: row.role as Role,
   };
 }
 export async function revokeDevice(db: Pool, token?: string) {

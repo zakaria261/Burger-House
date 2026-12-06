@@ -65,6 +65,8 @@ import { PrintStatement, RevenueStatement } from './revenue-statement';
 import { revenueStatement, statementCsv } from '@/lib/revenue';
 import { AppleMark, Symbol } from './symbols';
 import NotificationSettings from './notification-settings';
+import { accessStatus, EmployeeAccess, lastClock, TeamSecurity } from './team-security';
+import { detectAnomalies } from '@/lib/anomalies';
 import RevenueChart from './revenue-chart';
 import { haptic, useAppearance, useNativeViewport } from '@/lib/native';
 import SignIn from './sign-in';
@@ -80,7 +82,8 @@ type Dialog =
   | { type: 'install' }
   | { type: 'audit' }
   | { type: 'export' }
-  | { type: 'archive'; id: string };
+  | { type: 'archive'; id: string }
+  | { type: 'access'; id: string; welcome?: boolean };
 const NAV = [
   { id: 'overview', label: 'Résumé', short: 'Résumé', symbol: 'summary' },
   { id: 'ledger', label: 'Activité', short: 'Activité', symbol: 'activity' },
@@ -133,7 +136,7 @@ const time = (value: string) =>
     hour: '2-digit',
     minute: '2-digit',
   }).format(new Date(value));
-export default function Cockpit() {
+export default function Cockpit({ onRoleChange }: { onRoleChange?: () => void } = {}) {
   const [tab, setTab] = useState<Tab>('overview');
   const mode = 'live' as const;
   const [requiresSignIn, setRequiresSignIn] = useState(false);
@@ -198,6 +201,14 @@ export default function Cockpit() {
         setLoadError('');
         return;
       }
+      if (res.status === 403 && onRoleChange) {
+        // Signed in with the staff account: switch to the clock-in terminal.
+        try {
+          localStorage.removeItem('bh-cache-live');
+        } catch {}
+        onRoleChange();
+        return;
+      }
       if (res.status === 401 || res.status === 403) {
         setRequiresSignIn(true);
         setSnapshot(null);
@@ -244,7 +255,7 @@ export default function Cockpit() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [onRoleChange]);
   useEffect(() => {
     try {
       localStorage.removeItem('bh-mode');
@@ -315,6 +326,14 @@ export default function Cockpit() {
       window.removeEventListener('afterprint', done);
     };
   }, [printing]);
+  /** A server answer carrying a new snapshot (e.g. a generated code) replaces the local one. */
+  const applySnapshot = useCallback((data: Snapshot) => {
+    latest.current = data;
+    setSnapshot(data);
+    try {
+      localStorage.setItem('bh-cache-live', JSON.stringify(data));
+    } catch {}
+  }, []);
   const mutate = async (action: Action, closeAfter = true, toastError = !closeAfter) => {
     if (lock.current || offline || loadError || !snapshot) return false;
     lock.current = true;
@@ -352,6 +371,8 @@ export default function Cockpit() {
             'stock.receive': 'Livraison réceptionnée.',
             'stock.items.import': 'Articles ajoutés à l’inventaire.',
             'stock.move': 'Mouvement enregistré.',
+            'employee.pin.revoke': 'Code révoqué. Il ne fonctionne plus.',
+            'employee.clock.access': 'Accès au pointage mis à jour.',
           } as Partial<Record<Action['type'], string>>
         )[action.type] ?? 'C’est enregistré.',
       );
@@ -376,6 +397,13 @@ export default function Cockpit() {
   const balance = total.income - total.expense;
   const active = state?.shifts.filter((s) => !s.endedAt) ?? [];
   const working = active.filter((s) => !s.pauseStartedAt);
+  const anomalyCount = useMemo(() => {
+    const counts = new Map<string, number>();
+    if (state)
+      for (const a of detectAnomalies(state, now))
+        if (!a.reviewed) counts.set(a.employeeId, (counts.get(a.employeeId) ?? 0) + 1);
+    return counts;
+  }, [state, now]);
   const selectedLabel =
     period === 'day'
       ? date === today()
@@ -526,7 +554,9 @@ export default function Cockpit() {
         onAuthenticated={() => {
           setRequiresSignIn(false);
           setLoading(true);
-          void refresh(true);
+          // The account may be the staff one: let the root choose the space again.
+          if (onRoleChange) onRoleChange();
+          else void refresh(true);
         }}
       />
     );
@@ -1295,6 +1325,9 @@ export default function Cockpit() {
                             const worked = state.shifts
                               .filter((s) => s.employeeId === e.id)
                               .reduce((a, s) => a + periodShiftMs(s, date, period, now), 0);
+                            const access = accessStatus(e);
+                            const last = lastClock(state, e.id);
+                            const issues = anomalyCount.get(e.id) ?? 0;
                             return (
                               <section className="panel employee-card" key={e.id}>
                                 <div className="employee-top">
@@ -1311,15 +1344,35 @@ export default function Cockpit() {
                                   </span>
                                   <button
                                     className="icon-button"
-                                    aria-label={`Archiver ${e.name}`}
-                                    disabled={unavailable || !!shift}
-                                    onClick={() => open({ type: 'archive', id: e.id })}
+                                    aria-label={`Gérer l’accès de ${e.name}`}
+                                    disabled={unavailable}
+                                    onClick={() => open({ type: 'access', id: e.id })}
                                   >
                                     <MoreHorizontal size={19} />
                                   </button>
                                 </div>
                                 <h3>{e.name}</h3>
                                 <p>{e.role}</p>
+                                <div className="employee-access">
+                                  <button
+                                    className={`access-pill tone-${access.tone}`}
+                                    disabled={unavailable}
+                                    onClick={() => open({ type: 'access', id: e.id })}
+                                  >
+                                    {access.label}
+                                  </button>
+                                  {issues > 0 && (
+                                    <span className="access-pill tone-bad">
+                                      {issues} anomalie{issues > 1 ? 's' : ''}
+                                    </span>
+                                  )}
+                                  {last && (
+                                    <small>
+                                      {last.label} {frenchDate(today(new Date(last.at)), { day: 'numeric', month: 'short' })} à {time(last.at)}
+                                      {last.source ? ` · ${last.source}` : ''}
+                                    </small>
+                                  )}
+                                </div>
                                 <div className="employee-time">
                                   <span>
                                     {shift ? 'Service en cours' : 'Heures sur la période'}
@@ -1384,7 +1437,7 @@ export default function Cockpit() {
                           <div className="panel full">
                             <Empty
                               title="La maison attend son équipe"
-                              body="Ajoutez vos salariés avec un code personnel pour commencer le pointage."
+                              body="Ajoutez vos salariés : un code personnel sûr est généré pour chacun."
                               action={
                                 <button
                                   className="button button-primary"
@@ -1465,6 +1518,12 @@ export default function Cockpit() {
                           <div className="inline-empty">Aucun pointage sur cette période.</div>
                         )}
                       </section>
+                      <TeamSecurity
+                        state={state}
+                        now={now}
+                        unavailable={unavailable}
+                        onCorrect={(id) => open({ type: 'shift', id })}
+                      />
                       <p className="footnote">
                         Les pauses sont déduites du temps net. Un service est rattaché à sa date de
                         début en heure de Paris. Les taux horaires sont des estimations, à
@@ -1869,11 +1928,21 @@ export default function Cockpit() {
       {dialog?.type === 'employee' && (
         <Modal
           title="Ajouter un salarié"
-          subtitle="Identité et code de pointage personnel."
+          subtitle="Le code de pointage est généré à l’étape suivante."
           onClose={close}
           closing={sheetClosing}
         >
-          <EmployeeForm {...props} />
+          <EmployeeForm
+            {...props}
+            submit={async (action) => {
+              if (unavailable) return false;
+              const before = new Set(snapshot?.state.employees.map((e) => e.id));
+              const ok = await mutate(action, false);
+              const added = ok && latest.current?.state.employees.find((e) => !before.has(e.id));
+              if (added) open({ type: 'access', id: added.id, welcome: true });
+              return ok;
+            }}
+          />
         </Modal>
       )}
       {dialog?.type === 'clock' &&
@@ -2075,6 +2144,31 @@ export default function Cockpit() {
         </Modal>
       )}
       {printing && <PrintStatement statement={statement} period={period} />}
+      {dialog?.type === 'access' &&
+        state &&
+        (() => {
+          const e = state.employees.find((e) => e.id === dialog.id && e.active);
+          return e ? (
+            <Modal
+              title={e.name}
+              subtitle="Accès au pointage · le code n’est jamais conservé en clair."
+              onClose={close}
+              closing={sheetClosing}
+            >
+              <EmployeeAccess
+                employee={e}
+                welcome={dialog.welcome}
+                onSnapshot={applySnapshot}
+                mutate={mutate}
+                onArchive={() => open({ type: 'archive', id: e.id })}
+                archivable={!active.some((s) => s.employeeId === e.id)}
+                busy={busy}
+                error={error}
+                unavailable={unavailable}
+              />
+            </Modal>
+          ) : null;
+        })()}
       {dialog?.type === 'archive' && (
         <Modal
           title="Archiver ce salarié ?"

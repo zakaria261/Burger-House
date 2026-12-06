@@ -8,6 +8,7 @@ import { createDevice, readDevice, revokeDevice } from '../src/lib/auth/device';
 import { dispatchPush } from '../src/lib/push';
 import webpush from 'web-push';
 import { today } from '../src/lib/model';
+import { pinIndex } from '../src/lib/pin';
 test(
   'Postgres conserve les saisies entre connexions et protège les écritures simultanées',
   { skip: process.env.BURGER_HOUSE_TEST_DATABASE !== '1' },
@@ -112,18 +113,22 @@ test(
           );
         }
         const current = (await store.read('live'))!;
-        const staff = await applyAction(current.state, {
+        const added = await applyAction(current.state, {
           type: 'employee.add',
           name: 'Test isolé',
           role: 'Cuisine',
           hourlyCost: 1800,
-          pin: '4321',
+        });
+        const staff = await applyAction(added, {
+          type: 'employee.pin.assign',
+          id: added.employees[0].id,
+          pinIndex: await pinIndex('482917'),
         });
         await store.update('live', current.revision, staff);
         const clock = {
           type: 'clock' as const,
           employeeId: staff.employees[0].id,
-          pin: '4321',
+          pin: '482917',
           event: 'in' as const,
         };
         const clocked = await applyAction(staff, clock);

@@ -4,13 +4,24 @@ import { initialState, applyAction } from '../src/lib/engine';
 import { shiftMs, totals } from '../src/lib/model';
 import { parisCandidates, parisInput, parisToISO } from '../src/lib/paris-time';
 import { validSubscription, pushConfig, pushRecipients } from '../src/lib/push';
+import { pinIndex } from '../src/lib/pin';
+const PIN = '482917';
+async function withPin(s: Awaited<ReturnType<typeof initialState>>) {
+  return applyAction(s, {
+    type: 'employee.pin.assign',
+    id: s.employees[s.employees.length - 1].id,
+    pinIndex: await pinIndex(PIN),
+  });
+}
+
 const now = new Date('2026-11-04T20:00:00Z');
 async function team() {
-  return applyAction(
+  const added = await applyAction(
     await initialState(),
-    { type: 'employee.add', name: 'Équipier test', role: 'Cuisine', hourlyCost: 1800, pin: '4321' },
+    { type: 'employee.add', name: 'Équipier test', role: 'Cuisine', hourlyCost: 1800 },
     now,
   );
+  return withPin(added);
 }
 test('le responsable ajoute un pointage oublié et conserve chaque correction signée', async () => {
   let s = await team();
@@ -58,12 +69,12 @@ test('corriger une arrivée conserve la pause en cours et empêche deux services
   const employeeId = s.employees[0].id;
   s = await applyAction(
     s,
-    { type: 'clock', employeeId, pin: '4321', event: 'in' },
+    { type: 'clock', employeeId, pin: PIN, event: 'in' },
     new Date('2026-11-04T12:00:00Z'),
   );
   s = await applyAction(
     s,
-    { type: 'clock', employeeId, pin: '4321', event: 'pause' },
+    { type: 'clock', employeeId, pin: PIN, event: 'pause' },
     new Date('2026-11-04T13:00:00Z'),
   );
   s = await applyAction(

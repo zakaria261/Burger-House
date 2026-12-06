@@ -64,6 +64,11 @@ DATABASE_URL                 Connexion Postgres poolée
 NEON_AUTH_BASE_URL           URL Managed Better Auth du restaurant
 NEON_AUTH_COOKIE_SECRET      Secret aléatoire d’au moins 32 caractères
 ADMIN_EMAILS                 Adresses autorisées séparées par des virgules
+STAFF_EMAILS                 Compte partagé de la tablette de pointage
+PIN_PEPPER                   Secret des codes de pointage (32 caractères minimum)
+PIN_LENGTH                   Facultatif : 6 à 8 chiffres (6 par défaut)
+TERMINAL_VALIDITY_DAYS       Facultatif : validité d’un terminal (180 jours par défaut)
+TERMINAL_ALLOWED_IPS         Facultatif : réseau du restaurant (IP ou plages CIDR)
 ```
 
 `DIRECT_DATABASE_URL` est réservé aux migrations, dans un fichier `.env.local` exclu de Git. Aucun secret ne doit être préfixé par `NEXT_PUBLIC_`.
@@ -82,11 +87,17 @@ Le script utilise la connexion directe, une transaction et un verrou. Il refuse 
 
 L’accès passe par un code à usage unique envoyé à l’adresse autorisée du responsable. Les comptes autorisés sont provisionnés dans Neon Auth ; l’inscription publique est désactivée. Après vérification du code, un identifiant d’appareil opaque est conservé dans un cookie `__Host-` HttpOnly, Secure, SameSite=Lax. Seule son empreinte est stockée dans Postgres. Cette session reste valable jusqu’à la déconnexion volontaire ou la révocation ; le cookie est renouvelé à chaque visite (400 jours de conservation demandés au navigateur). L’expiration de la session OTP ne déconnecte plus l’appareil. Les routes de données vérifient la session et l’adresse autorisée à chaque accès. iOS ou le navigateur peuvent néanmoins supprimer les données du site ; une nouvelle connexion devient alors nécessaire. La déconnexion révoque la session serveur, annule les notifications de cet appareil et efface les cookies et la copie locale.
 
-Les codes personnels des salariés servent au pointage sur un appareil connecté au compte responsable. Ils ne donnent pas accès aux finances depuis un compte distinct.
+Deux rôles existent. Les adresses de `ADMIN_EMAILS` ouvrent le cockpit complet. Celles de `STAFF_EMAILS` ouvrent uniquement l’écran de pointage : leurs requêtes vers les API de données, de notifications et d’administration de l’équipe sont refusées par le serveur. Le rôle est recalculé à chaque requête.
 
 L’envoi des codes utilise le fournisseur email configuré dans Neon Auth. Un fournisseur SMTP dédié est à configurer pour l’exploitation courante, selon les [recommandations Neon](https://neon.com/docs/auth/production-checklist).
 
 Une API indisponible et une véritable coupure réseau sont signalées séparément. Une absence de configuration renvoie un diagnostic explicite, sans repli vers une fausse base ou des données d’exemple.
+
+## Pointage des salariés
+
+La tablette du restaurant, connectée au compte Pointage et autorisée par le responsable, sert de borne de pointage. Le salarié tape son code personnel, puis commence, met en pause, reprend ou termine son service. Il peut aussi consulter ses propres heures. Les codes sont générés par le serveur, affichés une seule fois au responsable et conservés sous forme d’empreinte HMAC. Chaque requête du terminal est signée par une clé non exportable propre à l’appareil. La migration `0004_staff_terminals.sql` est requise.
+
+Fonctionnement, garanties, limites, procédures d’incident et information des salariés : [docs/pointage-salaries.md](docs/pointage-salaries.md).
 
 ## Pointages oubliés et corrections
 
@@ -134,8 +145,10 @@ npm run build
 Le test d’intégration Postgres nécessite une branche de test séparée, une connexion directe et l’indicateur `BURGER_HOUSE_TEST_DATABASE=1`. Il crée puis retire son propre schéma isolé ; aucune donnée d’exemple n’est insérée dans le restaurant de production.
 
 ```sh
-node --env-file=.env.database-test --import tsx --test tests/postgres.test.ts
+node --env-file=.env.database-test --import tsx --test tests/postgres.test.ts tests/staff.test.ts
 ```
+
+`tests/staff.test.ts` attaque directement les API : séparation des rôles, terminal non autorisé, signature falsifiée, rejeu, identifiant de salarié forcé, force brute, révocation, expiration et règle réseau.
 
 Le dépôt conserve aussi le packaging historique Sites / Cloudflare D1 :
 

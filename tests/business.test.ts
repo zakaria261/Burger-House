@@ -3,62 +3,80 @@ import assert from 'node:assert/strict';
 import { applyAction, initialState, publicState } from '../src/lib/engine';
 import { csv, duration, shiftMs, totals, inPeriod } from '../src/lib/model';
 import { handleState, Store } from '../src/lib/api';
+import { pinIndex } from '../src/lib/pin';
+const PIN = '482917';
+async function withPin(s: Awaited<ReturnType<typeof initialState>>) {
+  return applyAction(s, {
+    type: 'employee.pin.assign',
+    id: s.employees[s.employees.length - 1].id,
+    pinIndex: await pinIndex(PIN),
+  });
+}
+
 const at = new Date('2026-11-04T12:00:00Z');
 test('le pointage déduit une pause, empêche les doubles arrivées et vérifie le code', async () => {
   let s = await initialState();
   s = await applyAction(
     s,
-    { type: 'employee.add', name: 'Test Employé', role: 'Cuisine', hourlyCost: 1850, pin: '4321' },
+    { type: 'employee.add', name: 'Test Employé', role: 'Cuisine', hourlyCost: 1850 },
     at,
   );
+  s = await withPin(s);
   const id = s.employees[0].id;
   await assert.rejects(
     applyAction(s, { type: 'clock', employeeId: id, pin: '0000', event: 'in' }, at),
     /incorrect/,
   );
-  s = await applyAction(s, { type: 'clock', employeeId: id, pin: '4321', event: 'in' }, at);
+  s = await applyAction(s, { type: 'clock', employeeId: id, pin: PIN, event: 'in' }, at);
   await assert.rejects(
-    applyAction(s, { type: 'clock', employeeId: id, pin: '4321', event: 'in' }, at),
+    applyAction(s, { type: 'clock', employeeId: id, pin: PIN, event: 'in' }, at),
     /déjà/,
   );
   s = await applyAction(
     s,
-    { type: 'clock', employeeId: id, pin: '4321', event: 'pause' },
+    { type: 'clock', employeeId: id, pin: PIN, event: 'pause' },
     new Date(+at + 3600000),
   );
   assert.equal(shiftMs(s.shifts[0], +at + 4500000), 3600000);
   s = await applyAction(
     s,
-    { type: 'clock', employeeId: id, pin: '4321', event: 'resume' },
+    { type: 'clock', employeeId: id, pin: PIN, event: 'resume' },
     new Date(+at + 4500000),
   );
   s = await applyAction(
     s,
-    { type: 'clock', employeeId: id, pin: '4321', event: 'out' },
+    { type: 'clock', employeeId: id, pin: PIN, event: 'out' },
     new Date(+at + 7200000),
   );
   assert.equal(shiftMs(s.shifts[0]), 6300000);
   assert.equal(duration(shiftMs(s.shifts[0])), '1 h 45');
+  // Neither the code nor its digest reaches the browser.
   assert.equal(publicState(s).employees[0].pinHash, undefined);
-  assert.ok(s.employees[0].pinHash);
+  assert.equal(publicState(s).employees[0].pinIndex, undefined);
+  assert.equal(JSON.stringify(publicState(s)).includes('hmac1:'), false);
+  assert.equal(publicState(s).employees[0].pinStatus, 'active');
+  assert.ok(s.employees[0].pinIndex);
+  assert.equal(s.shifts[0].log?.length, 4);
+  assert.ok(s.shifts[0].log?.every((l) => l.source === 'manager'));
 });
 test('une fin de service pendant une pause déduit toute la pause', async () => {
   let s = await initialState();
   s = await applyAction(
     s,
-    { type: 'employee.add', name: 'Employé test', role: 'Cuisine', hourlyCost: 1800, pin: '4321' },
+    { type: 'employee.add', name: 'Employé test', role: 'Cuisine', hourlyCost: 1800 },
     at,
   );
+  s = await withPin(s);
   const id = s.employees[0].id;
-  s = await applyAction(s, { type: 'clock', employeeId: id, pin: '4321', event: 'in' }, at);
+  s = await applyAction(s, { type: 'clock', employeeId: id, pin: PIN, event: 'in' }, at);
   s = await applyAction(
     s,
-    { type: 'clock', employeeId: id, pin: '4321', event: 'pause' },
+    { type: 'clock', employeeId: id, pin: PIN, event: 'pause' },
     new Date(+at + 3600000),
   );
   s = await applyAction(
     s,
-    { type: 'clock', employeeId: id, pin: '4321', event: 'out' },
+    { type: 'clock', employeeId: id, pin: PIN, event: 'out' },
     new Date(+at + 7200000),
   );
   assert.equal(shiftMs(s.shifts[0]), 3600000);

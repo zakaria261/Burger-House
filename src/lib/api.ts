@@ -1,11 +1,18 @@
-import { Action, Mode, Snapshot, State } from './model';
+import { Action, Mode, SERVER_ONLY_ACTIONS, Snapshot, State } from './model';
 import { isSameOrigin } from './origin';
 import { applyAction, initialState, publicState, ValidationError } from './engine';
 export interface Store {
   revision?(mode: Mode): Promise<number | null>;
   read(mode: Mode): Promise<Snapshot | null>;
   insert(mode: Mode, state: State): Promise<void>;
-  update(mode: Mode, revision: number, state: State, action?: Action): Promise<boolean>;
+  /** `inTransaction` runs inside the write transaction (Postgres): its failure cancels the write. */
+  update(
+    mode: Mode,
+    revision: number,
+    state: State,
+    action?: Action,
+    inTransaction?: (client: import('pg').PoolClient) => Promise<void>,
+  ): Promise<boolean>;
   failures?(key: string): Promise<{ count: number; until: number } | null>;
   fail?(key: string): Promise<void>;
   resetFailures?(key: string): Promise<void>;
@@ -62,6 +69,9 @@ export async function handleState(request: Request, store: Store, actor?: string
       !Number.isSafeInteger(body.revision)
     )
       return reply({ error: 'Requête invalide.' }, 400);
+    // Codes and terminal clock events are produced by dedicated server routes only.
+    if (SERVER_ONLY_ACTIONS.includes(body.action.type))
+      return reply({ error: 'Action réservée au serveur.' }, 403);
     if (current.state.requestIds.includes(body.requestId))
       return reply({ state: publicState(current.state), revision: current.revision });
     if (body.revision !== current.revision)
