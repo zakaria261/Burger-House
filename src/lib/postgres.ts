@@ -79,7 +79,7 @@ export function createPostgresStore(db: Pool): Store {
         client.release();
       }
     },
-    async update(mode: Mode, revision: number, state: State, action) {
+    async update(mode: Mode, revision: number, state: State, action, inTransaction) {
       const client = await db.connect();
       try {
         await client.query('BEGIN');
@@ -116,6 +116,7 @@ export function createPostgresStore(db: Pool): Store {
           [metadata(state), crypto.randomUUID(), mode],
         );
         await enqueueClock(client, state, action);
+        if (inTransaction) await inTransaction(client);
         await client.query('COMMIT');
         return true;
       } catch (e) {

@@ -1,5 +1,5 @@
 import { handleState } from '@/lib/api';
-import { authenticate } from '@/lib/auth/principal';
+import { authenticate, forbidden } from '@/lib/auth/principal';
 import { after } from 'next/server';
 import { dispatchPush } from '@/lib/push';
 export const runtime = 'nodejs';
@@ -13,6 +13,9 @@ async function handle(request: Request) {
           { code: 'SIGN_IN_REQUIRED', error: 'Connectez-vous pour accéder au restaurant.' },
           { status: 401, headers: { 'Cache-Control': 'no-store' } },
         );
+      // The shared staff account never reads or writes the manager's data.
+      if (principal.role !== 'admin')
+        return principal.finish(forbidden('ADMIN_REQUIRED', 'Accès réservé au responsable.'));
       const { postgresStore } = await import('@/lib/postgres');
       const response = await handleState(request, postgresStore(), principal.user.email);
       after(async () => {

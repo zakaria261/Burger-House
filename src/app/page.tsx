@@ -1,4 +1,4 @@
-import Cockpit from '@/components/cockpit';
+import Root from '@/components/root';
 export default function Page() {
-  return <Cockpit />;
+  return <Root />;
 }
