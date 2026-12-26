@@ -380,6 +380,8 @@ type TerminalRow = {
   lastSeenAt: string | null;
   revokedAt: string | null;
 };
+/** A tablet opened less than this long ago is in use; the others are set apart, never hidden. */
+const UNUSED_AFTER_MS = 30 * 24 * 3600 * 1000;
 type JournalRow = {
   id: string;
   at: string;
@@ -481,6 +483,83 @@ export function TeamSecurity({
   const open = anomalies.filter((a) => !a.reviewed);
   const shown = showReviewed ? anomalies : open;
 
+  const inUse = (t: TerminalRow) =>
+    t.status === 'active' && !!t.lastSeenAt && now - Date.parse(t.lastSeenAt) < UNUSED_AFTER_MS;
+  const used = terminals?.filter(inUse) ?? [];
+  const unused = terminals?.filter((t) => !inUse(t)) ?? [];
+  const row = (t: TerminalRow) => (
+    <li key={t.id} className={`terminal-row terminal-${t.status}`}>
+      <MonitorSmartphone size={20} />
+      <div>
+        <strong>{t.name}</strong>
+        <small>
+          {t.status === 'revoked'
+            ? `Déconnectée${t.revokedAt ? ` le ${dateTime(t.revokedAt)}` : ''}`
+            : [
+                t.connectedAt ? `Connectée le ${dateTime(t.connectedAt)}` : '',
+                t.lastSeenAt ? `utilisée le ${dateTime(t.lastSeenAt)}` : '',
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+        </small>
+        {rename?.id === t.id && (
+          <form
+            className="terminal-rename"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void terminalOp({ id: t.id, op: 'rename', name: rename.name });
+            }}
+          >
+            <input
+              aria-label="Nom de la tablette"
+              maxLength={40}
+              value={rename.name}
+              onChange={(e) => setRename({ id: t.id, name: e.target.value })}
+              autoFocus
+            />
+            <button
+              className="button button-primary"
+              disabled={working === t.id || rename.name.trim().length < 2}
+            >
+              Enregistrer
+            </button>
+            <button type="button" className="text-button" onClick={() => setRename(null)}>
+              Annuler
+            </button>
+          </form>
+        )}
+      </div>
+      <span className={`access-pill tone-${t.status === 'active' ? 'ok' : 'off'}`}>
+        {t.status === 'active' ? 'Connectée' : 'Déconnectée'}
+      </span>
+      {t.status === 'active' && rename?.id !== t.id && (
+        <div className="terminal-actions">
+          <button
+            className="button button-secondary"
+            disabled={unavailable}
+            onClick={() => setRename({ id: t.id, name: t.name })}
+          >
+            Renommer
+          </button>
+          <button
+            className="button button-secondary danger-text"
+            disabled={unavailable || working === t.id}
+            onClick={() => {
+              if (
+                confirm(
+                  `Déconnecter « ${t.name} » ? Il faudra le code envoyé par e-mail pour la remettre en service.`,
+                )
+              )
+                void terminalOp({ id: t.id, op: 'revoke' });
+            }}
+          >
+            Déconnecter
+          </button>
+        </div>
+      )}
+    </li>
+  );
+
   return (
     <div className="security-grid">
       <section className="panel security-panel">
@@ -488,8 +567,8 @@ export function TeamSecurity({
           <div>
             <h2>Tablettes de pointage</h2>
             <p>
-              Une tablette connectée une fois avec l’adresse e-mail du restaurant reste autorisée.
-              Rien à valider ensuite.
+              La tablette se connecte une seule fois avec l’adresse e-mail du restaurant, puis reste
+              connectée.
               {networkRule ? ' Le réseau du restaurant est exigé.' : ''}
             </p>
           </div>
@@ -499,86 +578,22 @@ export function TeamSecurity({
         </header>
         {error && <p className="form-error">{error}</p>}
         {terminals === null && !error && <p className="security-empty">Chargement…</p>}
-        {terminals?.length === 0 && (
+        {terminals && !used.length && (
           <p className="security-empty">
-            Aucune tablette. Ouvrez l’application dessus et connectez-la avec l’adresse e-mail du
-            compte Pointage.
+            Aucune tablette utilisée ces 30 derniers jours. Ouvrez l’application dessus et
+            connectez-la avec l’adresse e-mail du compte Pointage.
           </p>
         )}
-        <ul className="terminal-list">
-          {terminals?.map((t) => (
-            <li key={t.id} className={`terminal-row terminal-${t.status}`}>
-              <MonitorSmartphone size={20} />
-              <div>
-                <strong>{t.name}</strong>
-                <small>
-                  {t.status === 'revoked'
-                    ? `Déconnectée${t.revokedAt ? ` le ${dateTime(t.revokedAt)}` : ''}`
-                    : [
-                        t.connectedAt ? `Connectée le ${dateTime(t.connectedAt)}` : '',
-                        t.lastSeenAt ? `utilisée le ${dateTime(t.lastSeenAt)}` : '',
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')}
-                </small>
-                {rename?.id === t.id && (
-                  <form
-                    className="terminal-rename"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      void terminalOp({ id: t.id, op: 'rename', name: rename.name });
-                    }}
-                  >
-                    <input
-                      aria-label="Nom de la tablette"
-                      maxLength={40}
-                      value={rename.name}
-                      onChange={(e) => setRename({ id: t.id, name: e.target.value })}
-                      autoFocus
-                    />
-                    <button
-                      className="button button-primary"
-                      disabled={working === t.id || rename.name.trim().length < 2}
-                    >
-                      Enregistrer
-                    </button>
-                    <button type="button" className="text-button" onClick={() => setRename(null)}>
-                      Annuler
-                    </button>
-                  </form>
-                )}
-              </div>
-              <span className={`access-pill tone-${t.status === 'active' ? 'ok' : 'off'}`}>
-                {t.status === 'active' ? 'Connectée' : 'Déconnectée'}
-              </span>
-              {t.status === 'active' && rename?.id !== t.id && (
-                <div className="terminal-actions">
-                  <button
-                    className="button button-secondary"
-                    disabled={unavailable}
-                    onClick={() => setRename({ id: t.id, name: t.name })}
-                  >
-                    Renommer
-                  </button>
-                  <button
-                    className="button button-secondary danger-text"
-                    disabled={unavailable || working === t.id}
-                    onClick={() => {
-                      if (
-                        confirm(
-                          `Déconnecter « ${t.name} » ? Il faudra le code envoyé par e-mail pour la remettre en service.`,
-                        )
-                      )
-                        void terminalOp({ id: t.id, op: 'revoke' });
-                    }}
-                  >
-                    Déconnecter
-                  </button>
-                </div>
-              )}
-            </li>
-          ))}
-        </ul>
+        {!!used.length && <ul className="terminal-list">{used.map(row)}</ul>}
+        {!!unused.length && (
+          <details className="terminal-old">
+            <summary>Anciennes connexions ({unused.length})</summary>
+            <p>
+              Elles ne servent plus. Vous pouvez les déconnecter sans effet sur la tablette utilisée.
+            </p>
+            <ul className="terminal-list">{unused.map(row)}</ul>
+          </details>
+        )}
       </section>
 
       <section className="panel security-panel">

@@ -100,7 +100,7 @@ export default function Pointage({ onSignedOut }: { onSignedOut: () => void }) {
   const [error, setError] = useState('');
   const [offline, setOffline] = useState(false);
   const [now, setNow] = useState(() => Date.now());
-  const [menu, setMenu] = useState<false | 'open' | 'confirm'>(false);
+  const [menu, setMenu] = useState(false);
   /** Tab touched before typing the code: it opens right after. */
   const [wanted, setWanted] = useState<View>('home');
   const [photoTrouble, setPhotoTrouble] = useState(0);
@@ -343,7 +343,7 @@ export default function Pointage({ onSignedOut }: { onSignedOut: () => void }) {
           <strong>{clock(display)}</strong>
           <small>{longDate(display)}</small>
         </div>
-        <button className="kiosk-icon" aria-label="Réglages de la tablette" onClick={() => setMenu('open')}>
+        <button className="kiosk-icon" aria-label="Réglages de la tablette" onClick={() => setMenu(true)}>
           <MoreHorizontal size={20} />
         </button>
       </header>
@@ -649,24 +649,10 @@ export default function Pointage({ onSignedOut }: { onSignedOut: () => void }) {
               Code oublié ou oubli de pointage : le responsable régularise depuis son application,
               avec un motif conservé dans l’historique.
             </p>
-            {menu === 'confirm' ? (
-              <>
-                <p className="kiosk-note">
-                  Plus personne ne pourra pointer ici tant que la tablette ne sera pas reconnectée
-                  avec un code envoyé à l’adresse e-mail du restaurant.
-                </p>
-                <button className="kiosk-danger" onClick={() => void signOut()}>
-                  Oui, déconnecter
-                </button>
-                <button className="kiosk-secondary" onClick={() => setMenu(false)}>
-                  Annuler
-                </button>
-              </>
-            ) : (
-              <button className="kiosk-secondary" onClick={() => setMenu('confirm')}>
-                <LogOut size={17} /> Déconnecter cette tablette
-              </button>
-            )}
+            <p className="kiosk-note">
+              Cette tablette reste connectée. Seul le responsable peut la déconnecter, depuis son
+              application : Équipe, puis Tablettes de pointage.
+            </p>
           </div>
         </div>
       )}

@@ -15,7 +15,7 @@ async function handle(request: Request, context: { params: Promise<{ action: str
     );
   try {
     const db = databasePool();
-    const principal = await authenticate(request, db);
+    const principal = await authenticate(request, db, { create: false });
     const response = await staffHandler(request, action, db, principal);
     // "terminal" may have announced a new device to the manager.
     if (response.status === 200 && (action === 'clock' || action === 'terminal'))

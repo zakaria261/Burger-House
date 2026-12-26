@@ -15,6 +15,7 @@ const ROLE_KEY = 'bh-role';
  */
 export default function Root() {
   const [role, setRole] = useState<Role | 'signin' | null>(null);
+  const [visit, setVisit] = useState(0);
   const check = useCallback(async () => {
     try {
       const response = await fetch('/api/me', { cache: 'no-store' });
@@ -49,9 +50,10 @@ export default function Root() {
     } catch {}
     void check();
   }, [check]);
-  const recheck = useCallback(() => void check(), [check]);
+  // The tablet restarts once the server has recognised it again, instead of staying on an error.
+  const recheck = useCallback(() => void check().then(() => setVisit((v) => v + 1)), [check]);
   if (role === null) return <div className="boot-screen" aria-label="Chargement" />;
   if (role === 'signin') return <SignIn onAuthenticated={recheck} />;
-  if (role === 'staff') return <Pointage onSignedOut={recheck} />;
+  if (role === 'staff') return <Pointage key={visit} onSignedOut={recheck} />;
   return <Cockpit onRoleChange={recheck} />;
 }

@@ -8369,6 +8369,27 @@ button.access-pill {
   line-height: 1.5;
   color: var(--secondary);
 }
+.terminal-old {
+  padding: 0 24px 14px;
+}
+.terminal-old summary {
+  padding: 10px 0;
+  font-size: 13px;
+  color: var(--secondary);
+  cursor: pointer;
+}
+.terminal-old > p {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--secondary);
+}
+.terminal-old .terminal-list {
+  padding: 0;
+}
+.auth-install {
+  margin: 18px 0 20px;
+  text-align: left;
+}
 .terminal-row.terminal-revoked {
   opacity: 0.55;
 }
