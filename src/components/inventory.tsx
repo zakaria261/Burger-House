@@ -3,19 +3,16 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { createPortal } from 'react-dom';
 import {
   Archive,
-  Beef,
   Box,
+  Camera,
   CalendarClock,
   Check,
   ChevronRight,
   CircleAlert,
   ClipboardCheck,
   Copy,
-  CupSoda,
   Euro,
   History,
-  IceCreamCone,
-  Milk,
   Minus,
   Package,
   PackageMinus,
@@ -24,19 +21,13 @@ import {
   Pencil,
   Plus,
   RotateCcw,
-  Sandwich,
   Search,
   Send,
   ShoppingCart,
-  Snowflake,
-  Soup,
   Sparkles,
   ExternalLink,
   CalendarCheck,
-  SprayCan,
-  Carrot,
   Trash2,
-  Wheat,
   ListChecks,
   TrendingDown,
   Truck,
@@ -50,6 +41,7 @@ import {
   STOCK_CATEGORIES,
   STOCK_UNITS,
   STOCK_ZONES,
+  Snapshot,
   State,
   StockItem,
   StockItemInput,
@@ -82,6 +74,8 @@ import {
 } from '@/lib/inventory';
 import { Empty, Modal, SegmentedControl } from './ui';
 import { parseEuros } from './forms';
+import { PhotoPicker, StockIcon, StockVisual } from './stock-visual';
+import { photoUrl } from '@/lib/photo-client';
 
 type Props = {
   state: State;
@@ -91,7 +85,19 @@ type Props = {
   clearError: () => void;
   unavailable: boolean;
   notify: (message: string) => void;
+  onSnapshot: (data: Snapshot) => void;
 };
+/** `null` removes the picture. */
+async function sendPhoto(itemId: string, photo: string | null): Promise<Snapshot> {
+  const response = await fetch('/api/team/stock-photo', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ itemId, photo }),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || 'Photo non envoyée. Réessayez.');
+  return { state: data.state, revision: data.revision };
+}
 type MoveMode = 'out' | 'in' | 'loss' | 'count';
 type Sheet =
   | null
@@ -120,29 +126,6 @@ const DISCRETE_UNITS = new Set([
   'pack',
   'seau',
 ]);
-const CATEGORY_ICON: Record<string, typeof Box> = {
-  Viandes: Beef,
-  Pains: Sandwich,
-  Fromages: Milk,
-  'Légumes & fruits': Carrot,
-  'Sauces & condiments': Soup,
-  'Frites & surgelés': Snowflake,
-  Boissons: CupSoda,
-  Desserts: IceCreamCone,
-  Emballages: Package,
-  'Hygiène & entretien': SprayCan,
-  Épicerie: Wheat,
-  Autres: Box,
-};
-export function StockIcon({ category, size = 19 }: { category: string; size?: number }) {
-  const Icon = CATEGORY_ICON[category] ?? Box;
-  const tint = Math.max(0, (STOCK_CATEGORIES as readonly string[]).indexOf(category));
-  return (
-    <span className={`stock-icon tint-${tint}`} aria-hidden="true">
-      <Icon size={size} strokeWidth={1.85} />
-    </span>
-  );
-}
 export function parseQty(value: string) {
   const v = value.replace(/[\s  ]/g, '').replace(',', '.');
   if (!v) return null;
@@ -233,6 +216,7 @@ export default function Inventory({
   clearError,
   unavailable,
   notify,
+  onSnapshot,
 }: Props) {
   const stock = useMemo(() => state.stock ?? [], [state.stock]);
   const moves = useMemo(() => state.stockMoves ?? [], [state.stockMoves]);
@@ -253,6 +237,16 @@ export default function Inventory({
       return next;
     });
   const [draftCount, setDraftCount] = useState(0);
+  // The picture of a new item is sent as soon as the item exists on the server.
+  const [newPhoto, setNewPhoto] = useState<{ known: Set<string>; photo: string } | null>(null);
+  useEffect(() => {
+    const added = newPhoto && stock.find((i) => !newPhoto.known.has(i.id));
+    if (!added) return;
+    setNewPhoto(null);
+    sendPhoto(added.id, newPhoto.photo).then(onSnapshot, () =>
+      notify('Article ajouté, mais la photo n’est pas partie. Ajoutez-la depuis sa fiche.'),
+    );
+  }, [newPhoto, stock, onSnapshot, notify]);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     setDraftCount(Object.keys(readDraft()).length);
@@ -584,7 +578,7 @@ export default function Inventory({
                         open({ type: 'item', id: item.id, mode: exp === 'expired' ? 'loss' : 'in' })
                       }
                     >
-                      <StockIcon category={item.category} />
+                      <StockVisual category={item.category} photoId={item.photoId} />
                       <span>
                         <strong>{item.name}</strong>
                         <small className={rank <= 1 ? 'text-danger' : 'text-warning'}>
@@ -836,6 +830,10 @@ export default function Inventory({
                   onSubmit={run}
                   onEdit={() => open({ type: 'edit', id: current.id })}
                   onArchive={() => open({ type: 'archive', id: current.id })}
+                  onPhoto={async (photo) => {
+                    onSnapshot(await sendPhoto(current.id, photo));
+                    notify(photo ? 'Photo enregistrée.' : 'Photo retirée.');
+                  }}
                   {...sheetProps}
                 />
               </Modal>
@@ -850,8 +848,10 @@ export default function Inventory({
                 <ItemForm
                   item={current}
                   suppliers={suppliersOf(stock)}
-                  onSubmit={async (action) => {
+                  onSubmit={async (action, photo) => {
+                    const known = new Set(stock.map((i) => i.id));
                     const ok = await submit(action);
+                    if (ok && photo) setNewPhoto({ known, photo });
                     if (ok) {
                       if (current) open({ type: 'item', id: current.id });
                       else close();
@@ -1202,7 +1202,7 @@ function StockRow({
           {picked && <Check size={14} strokeWidth={3} />}
         </span>
       )}
-      <StockIcon category={item.category} />
+      <StockVisual category={item.category} photoId={item.photoId} />
       <span className="stock-name">
         <strong>{item.name}</strong>
         <small>
@@ -1320,6 +1320,7 @@ function ItemSheet({
   onSubmit,
   onEdit,
   onArchive,
+  onPhoto,
   busy,
   error,
   unavailable,
@@ -1332,6 +1333,7 @@ function ItemSheet({
   onSubmit: (a: Action) => Promise<boolean>;
   onEdit: () => void;
   onArchive: () => void;
+  onPhoto: (photo: string | null) => Promise<void>;
   busy: boolean;
   error: string;
   unavailable: boolean;
@@ -1345,6 +1347,19 @@ function ItemSheet({
     item.unitCost ? (item.unitCost / 100).toFixed(2).replace('.', ',') : '',
   );
   const [expiresAt, setExpiresAt] = useState('');
+  const [sending, setSending] = useState(false);
+  const [photoError, setPhotoError] = useState('');
+  async function changePhoto(photo: string | null) {
+    setSending(true);
+    setPhotoError('');
+    try {
+      await onPhoto(photo);
+    } catch (e) {
+      setPhotoError(e instanceof Error ? e.message : 'Photo non envoyée.');
+    } finally {
+      setSending(false);
+    }
+  }
   const [localError, setLocalError] = useState('');
   const n = parseQty(value);
   const after =
@@ -1365,7 +1380,7 @@ function ItemSheet({
   return (
     <div className="item-sheet">
       <div className={`item-hero level-${level}`}>
-        <StockIcon category={item.category} size={24} />
+        <StockVisual category={item.category} photoId={item.photoId} size={24} />
         <div>
           <strong>
             {qty(Math.max(0, item.quantity))}
@@ -1383,6 +1398,28 @@ function ItemSheet({
         </div>
         <StatusBadge item={item} day={day} />
       </div>
+      {item.photoId && <img className="item-photo" src={photoUrl(item.photoId)} alt={item.name} />}
+      <div className="item-photo-actions">
+        <PhotoPicker
+          disabled={unavailable || sending}
+          onPhoto={(photo) => changePhoto(photo)}
+          onError={setPhotoError}
+        >
+          <Camera size={17} />
+          {sending ? 'Envoi…' : item.photoId ? 'Changer la photo' : 'Ajouter une photo'}
+        </PhotoPicker>
+        {item.photoId && (
+          <button
+            type="button"
+            className="text-button"
+            disabled={unavailable || sending}
+            onClick={() => void changePhoto(null)}
+          >
+            Retirer
+          </button>
+        )}
+      </div>
+      {photoError && <p className="form-error">{photoError}</p>}
       <Gauge item={item} />
       <div className="gauge-legend">
         <span>0</span>
@@ -1605,12 +1642,13 @@ function ItemForm({
 }: {
   item?: StockItem;
   suppliers: string[];
-  onSubmit: (a: Action) => Promise<boolean>;
+  onSubmit: (a: Action, photo?: string) => Promise<boolean>;
   busy: boolean;
   error: string;
   unavailable: boolean;
 }) {
   const [unit, setUnit] = useState(item?.unit ?? 'pièce');
+  const [photo, setPhoto] = useState('');
   const [localError, setLocalError] = useState('');
   return (
     <form
@@ -1654,9 +1692,18 @@ function ItemForm({
           item
             ? { type: 'stock.item.save', id: item.id, item: input }
             : { type: 'stock.item.save', item: input, initialQuantity: initial },
+          photo || undefined,
         );
       }}
     >
+      {!item && (
+        <div className="item-photo-actions">
+          {photo && <img className="item-photo-new" src={photo} alt="Photo choisie" />}
+          <PhotoPicker disabled={busy} onPhoto={setPhoto} onError={setLocalError}>
+            <Camera size={17} /> {photo ? 'Changer la photo' : 'Ajouter une photo'}
+          </PhotoPicker>
+        </div>
+      )}
       <label>
         Nom du produit
         <input
@@ -1898,7 +1945,7 @@ function CountSheet({
               key={item.id}
               className={`count-row ${done ? 'is-done' : ''} ${done && n === null ? 'is-invalid' : ''}`}
             >
-              <StockIcon category={item.category} size={17} />
+              <StockVisual category={item.category} photoId={item.photoId} size={17} />
               <span className="count-name">
                 <strong>{item.name}</strong>
                 <small>
@@ -2205,7 +2252,7 @@ function ReceiveSheet({
                 </p>
               )}
               <div className="receive-line-head">
-                <StockIcon category={item.category} size={16} />
+                <StockVisual category={item.category} photoId={item.photoId} size={16} />
                 <strong>{item.name}</strong>
                 <span>{q && p ? money(Math.round(q * p)) : ''}</span>
                 <button

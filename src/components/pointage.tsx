@@ -3,10 +3,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   CalendarDays,
+  Camera,
   Check,
   Clock3,
   Coffee,
   Delete,
+  Lock,
   LogOut,
   MoreHorizontal,
   Play,
@@ -15,38 +17,24 @@ import {
   X,
 } from 'lucide-react';
 import { authClient } from '@/lib/auth/client';
-import { duration } from '@/lib/model';
+import { duration, type PhotoMode } from '@/lib/model';
 import { haptic } from '@/lib/native';
-import {
-  createTerminalKey,
-  deleteTerminalKey,
-  readTerminalKey,
-  serverNow,
-  signedPost,
-  syncServerTime,
-  TerminalError,
-} from '@/lib/terminal-client';
+import { serverNow, sinceLastContact, staffFetch, StaffError } from '@/lib/staff-client';
+import { useCamera } from './camera';
+import { KioskStock, KioskTemperatures } from './kiosk-tools';
+import { Symbol, type SymbolName } from './symbols';
 
-type TerminalStatus = 'none' | 'pending' | 'active' | 'expired' | 'revoked';
-type Terminal = {
-  status: TerminalStatus;
-  name: string | null;
-  pinLength: number;
-  message: string | null;
-  expiresAt: string | null;
-};
+type Terminal = { name: string; pinLength: number; clockPhoto: PhotoMode };
 type Event = 'in' | 'pause' | 'resume' | 'out';
-type Person = {
-  session: string;
+type Status = {
   employee: { firstName: string; role: string };
   status: 'off' | 'working' | 'paused';
   startedAt: string | null;
   pauseStartedAt: string | null;
   workedMs: number;
   actions: Event[];
-  legacyPin?: boolean;
-  receivedAt: number;
 };
+type Person = Status & { session: string; photoRequired: boolean; receivedAt: number };
 type Hours = {
   totals: { todayMs: number; weekMs: number; monthMs: number };
   shifts: {
@@ -59,14 +47,13 @@ type Hours = {
     corrected: boolean;
   }[];
 };
+type View = 'home' | 'hours' | 'stock' | 'temperatures';
+type Done = { event: Event; label: string; at: string };
 type Screen =
   | { name: 'loading' }
-  | { name: 'setup'; reason?: string }
-  | { name: 'pending'; code?: string; expiresAt?: string }
+  | { name: 'revoked' }
   | { name: 'keypad' }
-  | { name: 'person'; person: Person }
-  | { name: 'hours'; person: Person; hours: Hours }
-  | { name: 'done'; label: string; at: string; firstName: string };
+  | { name: 'person'; person: Person; view: View; hours?: Hours; done?: Done };
 
 const PARIS = 'Europe/Paris';
 const clock = (value: number | string) =>
@@ -91,10 +78,19 @@ const ACTION_LABELS: Record<Event, string> = {
   out: 'Terminer le service',
 };
 const STATUS_LABELS = { off: 'Hors service', working: 'En service', paused: 'En pause' };
-/** Inactivity before the terminal forgets the person and returns to the keypad. */
-const PERSON_IDLE_MS = 30_000;
-const HOURS_IDLE_MS = 45_000;
-const DONE_MS = 4_000;
+const TABS: { view: View; label: string; icon: SymbolName }[] = [
+  { view: 'home', label: 'Pointage', icon: 'team' },
+  { view: 'stock', label: 'Stock', icon: 'inventory' },
+  { view: 'temperatures', label: 'Températures', icon: 'temperatures' },
+];
+/** Inactivity before the tablet forgets the person and returns to the keypad. */
+const IDLE_MS: Record<View, number> = {
+  home: 30_000,
+  hours: 45_000,
+  stock: 120_000,
+  temperatures: 180_000,
+};
+const WARN_MS = 15_000;
 
 export default function Pointage({ onSignedOut }: { onSignedOut: () => void }) {
   const [terminal, setTerminal] = useState<Terminal | null>(null);
@@ -104,65 +100,76 @@ export default function Pointage({ onSignedOut }: { onSignedOut: () => void }) {
   const [error, setError] = useState('');
   const [offline, setOffline] = useState(false);
   const [now, setNow] = useState(() => Date.now());
-  const [menu, setMenu] = useState(false);
-  const [name, setName] = useState('Tablette du restaurant');
-  const idle = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [menu, setMenu] = useState<false | 'open' | 'confirm'>(false);
+  /** Tab touched before typing the code: it opens right after. */
+  const [wanted, setWanted] = useState<View>('home');
+  const [photoTrouble, setPhotoTrouble] = useState(0);
   const lock = useRef(false);
+  const lastTouch = useRef(Date.now());
+
+  const person = screen.name === 'person' ? screen.person : null;
+  const camera = useCamera(
+    (screen.name === 'keypad' && terminal?.clockPhoto === 'always' && (pin.length > 0 || busy)) ||
+      (screen.name === 'person' &&
+        screen.view === 'home' &&
+        !screen.done &&
+        screen.person.photoRequired),
+  );
+
+  /** Back to the keypad: nothing about the previous person is kept on the shared device. */
+  const reset = useCallback((closeSession?: string, message = '') => {
+    if (closeSession) void staffFetch('end', { session: closeSession }).catch(() => {});
+    setPin('');
+    setError(message);
+    setWanted('home');
+    setPhotoTrouble(0);
+    setScreen({ name: 'keypad' });
+    window.scrollTo(0, 0);
+  }, []);
+
+  /** Shared by every page of the tablet. */
+  const fail = useCallback(
+    (e: unknown) => {
+      if (!(e instanceof StaffError)) return setError('Une erreur est survenue. Réessayez.');
+      if (e.code === 'OFFLINE') setOffline(true);
+      if (e.code === 'SIGN_IN_REQUIRED' || e.code === 'STAFF_ONLY') return onSignedOut();
+      if (e.code === 'TERMINAL_REVOKED') return setScreen({ name: 'revoked' });
+      if (e.code === 'SESSION_EXPIRED' || e.code === 'ACCESS_DISABLED')
+        return reset(undefined, e.message);
+      if (e.code === 'CLOCK_IN_REQUIRED')
+        setScreen((s) => (s.name === 'person' ? { ...s, view: 'home', done: undefined } : s));
+      setError(e.message);
+    },
+    [onSignedOut, reset],
+  );
 
   const loadTerminal = useCallback(async () => {
-    const sentAt = Date.now();
-    const response = await fetch('/api/staff/terminal', { cache: 'no-store' });
-    if (response.status === 401 || response.status === 403) return onSignedOut();
-    const data = (await response.json()) as Terminal & { serverTime: string };
-    if (!response.ok) throw new Error((data as { error?: string }).error || 'Indisponible');
-    syncServerTime(data.serverTime, sentAt);
-    setTerminal(data);
-    setOffline(false);
-    return data;
-  }, [onSignedOut]);
-
-  // Startup: the terminal must be approved and still hold its private key.
+    try {
+      const data = await staffFetch<Terminal>('terminal', undefined, { retries: 1 });
+      setTerminal(data);
+      setOffline(false);
+      setScreen((s) => (s.name === 'loading' || s.name === 'revoked' ? { name: 'keypad' } : s));
+    } catch (e) {
+      setScreen((s) => (s.name === 'loading' ? { name: 'keypad' } : s));
+      fail(e);
+    }
+  }, [fail]);
   useEffect(() => {
-    void (async () => {
-      try {
-        const t = await loadTerminal();
-        if (!t) return;
-        const key = await readTerminalKey();
-        if (t.status === 'active' && key) setScreen({ name: 'keypad' });
-        else if (t.status === 'pending' && key) setScreen({ name: 'pending' });
-        else
-          setScreen({
-            name: 'setup',
-            reason:
-              t.status === 'active' || t.status === 'pending'
-                ? 'La clé de sécurité de cet appareil a été effacée. Une nouvelle autorisation du responsable est nécessaire.'
-                : (t.message ?? undefined),
-          });
-      } catch {
-        setOffline(true);
-        setScreen({ name: 'keypad' });
-      }
-    })();
+    void loadTerminal();
   }, [loadTerminal]);
-
-  // Wait for the manager's approval.
+  // The connection comes back by itself, without anybody reloading the page.
   useEffect(() => {
-    if (screen.name !== 'pending') return;
-    const timer = setInterval(async () => {
-      try {
-        const t = await loadTerminal();
-        if (t?.status === 'active') {
-          haptic('success');
-          setScreen({ name: 'keypad' });
-        } else if (t && t.status !== 'pending') setScreen({ name: 'setup', reason: t.message ?? undefined });
-      } catch {}
-    }, 4000);
+    if (!offline) return;
+    const timer = setInterval(() => void loadTerminal(), 5000);
     return () => clearInterval(timer);
-  }, [screen.name, loadTerminal]);
+  }, [offline, loadTerminal]);
+  useEffect(() => {
+    if (!offline) setError((e) => (e.startsWith('Connexion interrompue') ? '' : e));
+  }, [offline]);
 
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
-    const online = () => setOffline(false);
+    const online = () => void loadTerminal();
     const goneOffline = () => setOffline(true);
     window.addEventListener('online', online);
     window.addEventListener('offline', goneOffline);
@@ -171,131 +178,138 @@ export default function Pointage({ onSignedOut }: { onSignedOut: () => void }) {
       window.removeEventListener('online', online);
       window.removeEventListener('offline', goneOffline);
     };
-  }, []);
-
-  /** Back to the keypad: nothing about the previous person is kept on the shared device. */
-  const reset = useCallback(
-    (closeSession?: string, message = '') => {
-      if (idle.current) clearTimeout(idle.current);
-      if (closeSession) void signedPost('/api/staff/end', { session: closeSession }).catch(() => {});
-      setPin('');
-      setError(message);
-      setScreen({ name: 'keypad' });
-    },
-    [],
-  );
+  }, [loadTerminal]);
 
   // Inactivity on a personal screen closes it.
-  const touch = useCallback(() => {
-    if (idle.current) clearTimeout(idle.current);
-    if (screen.name === 'person' || screen.name === 'hours') {
-      const session = screen.person.session;
-      idle.current = setTimeout(
-        () => reset(session),
-        screen.name === 'hours' ? HOURS_IDLE_MS : PERSON_IDLE_MS,
-      );
-    } else if (screen.name === 'done') idle.current = setTimeout(() => reset(), DONE_MS);
-  }, [screen, reset]);
+  const allowed =
+    screen.name !== 'person'
+      ? Infinity
+      : screen.done
+        ? screen.done.event === 'in' || screen.done.event === 'resume'
+          ? 10_000
+          : 4_000
+        : IDLE_MS[screen.view];
+  const remaining = allowed - (now - lastTouch.current);
   useEffect(() => {
-    touch();
-    return () => {
-      if (idle.current) clearTimeout(idle.current);
-    };
-  }, [touch]);
+    if (remaining <= 0 && !lock.current) reset(person?.session);
+  }, [remaining, person, reset]);
+  function touch() {
+    lastTouch.current = Date.now();
+    // Wakes the server up while the person is still reaching for the first key.
+    if (screen.name === 'keypad' && sinceLastContact() > 60_000) void loadTerminal();
+  }
+  function show(next: Screen) {
+    lastTouch.current = Date.now();
+    setNow(Date.now());
+    setScreen(next);
+    window.scrollTo(0, 0);
+  }
 
-  function fail(e: unknown) {
-    haptic('error');
-    if (e instanceof TerminalError) {
-      if (e.code === 'OFFLINE') setOffline(true);
-      if (e.code === 'TERMINAL_NOT_AUTHORIZED' || e.code === 'KEY_MISSING') {
-        void loadTerminal().catch(() => {});
-        setScreen({ name: 'setup', reason: e.message });
-        return;
+  async function run(work: () => Promise<void>) {
+    if (lock.current) return;
+    lock.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      await work();
+    } catch (e) {
+      haptic('error');
+      fail(e);
+    } finally {
+      lock.current = false;
+      lastTouch.current = Date.now();
+      setBusy(false);
+    }
+  }
+  const identify = (code: string) =>
+    run(async () => {
+      try {
+        const data = await staffFetch<Omit<Person, 'receivedAt'>>('identify', { pin: code });
+        haptic('success');
+        setOffline(false);
+        const view = data.status === 'working' ? wanted : 'home';
+        if (wanted !== 'home' && view === 'home')
+          setError(
+            data.status === 'paused'
+              ? 'Reprenez votre service pour ouvrir cette page.'
+              : 'Commencez votre service pour ouvrir cette page.',
+          );
+        setPhotoTrouble(0);
+        show({ name: 'person', person: { ...data, receivedAt: Date.now() }, view });
+      } finally {
+        setPin('');
       }
-      if (e.code === 'SESSION_EXPIRED' || e.code === 'ACCESS_DISABLED') return reset(undefined, e.message);
-      setError(e.message);
-    } else setError('Une erreur est survenue. Réessayez.');
-  }
-
-  async function identify(code: string) {
-    if (lock.current) return;
-    lock.current = true;
-    setBusy(true);
-    setError('');
-    try {
-      const data = await signedPost<Omit<Person, 'receivedAt'>>('/api/staff/identify', { pin: code });
+    });
+  const act = (p: Person, event: Event, withoutPhoto = false) =>
+    run(async () => {
+      let proof: { photo?: string; noPhoto?: true } = {};
+      if (p.photoRequired) {
+        if (withoutPhoto) proof = { noPhoto: true };
+        else {
+          const shot = camera.capture();
+          if (!shot || shot.dark) {
+            setPhotoTrouble((n) => n + 1);
+            haptic('error');
+            setError(
+              shot
+                ? 'On ne vous voit pas : dégagez la caméra ou allumez la lumière, puis réessayez.'
+                : camera.status === 'blocked'
+                  ? 'La caméra n’est pas autorisée sur cette tablette. Prévenez le responsable.'
+                  : 'La caméra démarre. Réessayez dans un instant.',
+            );
+            return;
+          }
+          proof = { photo: shot.photo };
+        }
+      }
+      const data = await staffFetch<Status & { label: string; at: string }>('clock', {
+        session: p.session,
+        event,
+        ...proof,
+      });
       haptic('success');
-      setScreen({ name: 'person', person: { ...data, receivedAt: Date.now() } });
-    } catch (e) {
-      fail(e);
-    } finally {
-      setPin('');
-      lock.current = false;
-      setBusy(false);
+      setPhotoTrouble(0);
+      show({
+        name: 'person',
+        person: { ...p, ...data, receivedAt: Date.now() },
+        view: 'home',
+        done: { event, label: data.label, at: data.at },
+      });
+    });
+  const showHours = (p: Person) =>
+    run(async () => {
+      const hours = await staffFetch<Hours>('hours', { session: p.session });
+      show({ name: 'person', person: p, view: 'hours', hours });
+    });
+  function openTab(view: View) {
+    haptic();
+    lastTouch.current = Date.now();
+    if (screen.name === 'keypad') {
+      setError('');
+      return setWanted(view);
     }
-  }
-  async function act(person: Person, event: Event) {
-    if (lock.current) return;
-    lock.current = true;
-    setBusy(true);
-    setError('');
-    try {
-      const data = await signedPost<{ label: string; at: string; employee: { firstName: string } }>(
-        '/api/staff/clock',
-        { session: person.session, event },
+    if (screen.name !== 'person' || busy) return;
+    if (screen.done && (screen.done.event === 'out' || screen.done.event === 'pause'))
+      return reset(screen.person.session);
+    if (view !== 'home' && screen.person.status !== 'working')
+      return setError(
+        screen.person.status === 'paused'
+          ? 'Reprenez votre service pour ouvrir cette page.'
+          : 'Commencez votre service pour ouvrir cette page.',
       );
-      haptic('success');
-      setScreen({ name: 'done', label: data.label, at: data.at, firstName: data.employee.firstName });
-    } catch (e) {
-      fail(e);
-    } finally {
-      lock.current = false;
-      setBusy(false);
-    }
-  }
-  async function showHours(person: Person) {
-    if (lock.current) return;
-    lock.current = true;
-    setBusy(true);
-    try {
-      const hours = await signedPost<Hours>('/api/staff/hours', { session: person.session });
-      setScreen({ name: 'hours', person, hours });
-    } catch (e) {
-      fail(e);
-    } finally {
-      lock.current = false;
-      setBusy(false);
-    }
-  }
-  async function requestApproval() {
-    setBusy(true);
     setError('');
-    try {
-      const key = await createTerminalKey();
-      const data = await signedPost<{ pairingCode: string; pairingExpiresAt: string }>(
-        '/api/staff/terminal',
-        { name: name.trim(), publicKey: key.publicKey },
-        key,
-      );
-      await loadTerminal();
-      setScreen({ name: 'pending', code: data.pairingCode, expiresAt: data.pairingExpiresAt });
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Demande impossible.');
-    } finally {
-      setBusy(false);
-    }
+    show({ name: 'person', person: screen.person, view });
   }
   async function signOut() {
     try {
       await authClient.signOut();
     } catch {}
-    await deleteTerminalKey();
     onSignedOut();
   }
 
-  const length = terminal?.pinLength ?? 6;
+  const length = terminal?.pinLength ?? 4;
   function press(digit: string) {
-    if (busy || pin.length >= 8) return;
+    if (busy || offline || pin.length >= length) return;
     haptic();
     setError('');
     const next = pin + digit;
@@ -304,19 +318,20 @@ export default function Pointage({ onSignedOut }: { onSignedOut: () => void }) {
   }
   // Physical keyboard on a desktop terminal.
   useEffect(() => {
-    if (screen.name !== 'keypad') return;
+    if (screen.name !== 'keypad' || menu) return;
     const onKey = (e: KeyboardEvent) => {
       if (/^\d$/.test(e.key)) press(e.key);
       else if (e.key === 'Backspace') setPin((p) => p.slice(0, -1));
-      else if (e.key === 'Enter' && pin.length >= 4) void identify(pin);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   });
 
   const display = serverNow();
+  const view = screen.name === 'person' ? screen.view : wanted;
+  const wide = screen.name === 'person' && (view === 'stock' || view === 'temperatures');
   return (
-    <div className="kiosk" onPointerDown={touch}>
+    <div className="kiosk" onPointerDown={touch} onInput={touch}>
       <header className="kiosk-header">
         <div className="kiosk-brand">
           <img src="/logo-burger-house.jpg" alt="" />
@@ -328,76 +343,43 @@ export default function Pointage({ onSignedOut }: { onSignedOut: () => void }) {
           <strong>{clock(display)}</strong>
           <small>{longDate(display)}</small>
         </div>
-        <button className="kiosk-icon" aria-label="Terminal" onClick={() => setMenu(true)}>
+        <button className="kiosk-icon" aria-label="Réglages de la tablette" onClick={() => setMenu('open')}>
           <MoreHorizontal size={20} />
         </button>
       </header>
       {offline && (
         <div className="kiosk-banner" role="status">
           <WifiOff size={17} />
-          Connexion Internet interrompue. Prévenez le responsable : il régularisera les horaires.
+          Pas de connexion Internet. Nouvel essai automatique… Prévenez le responsable si cela dure.
         </div>
       )}
-      <main className="kiosk-main">
+      <main className={`kiosk-main ${wide ? 'is-page' : ''}`}>
         {screen.name === 'loading' && <div className="kiosk-spinner" aria-label="Chargement" />}
 
-        {screen.name === 'setup' && (
+        {screen.name === 'revoked' && (
           <section className="kiosk-card kiosk-setup">
             <ShieldCheck size={34} />
-            <h1>Autoriser ce terminal</h1>
+            <h1>Tablette déconnectée</h1>
             <p>
-              {screen.reason ??
-                'Pour éviter tout pointage à distance, seul un appareil installé au restaurant et validé par le responsable peut enregistrer les horaires.'}
+              Le responsable a retiré l’accès de cette tablette. Pour la remettre en service,
+              reconnectez-la avec le code reçu sur l’adresse e-mail du restaurant.
             </p>
-            <label>
-              Nom du terminal
-              <input
-                value={name}
-                maxLength={40}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Tablette comptoir"
-              />
-            </label>
-            {error && <p className="kiosk-error" role="alert">{error}</p>}
-            <button
-              className="kiosk-primary"
-              disabled={busy || name.trim().length < 2}
-              onClick={() => void requestApproval()}
-            >
-              {busy ? 'Demande…' : 'Demander l’autorisation'}
-            </button>
-          </section>
-        )}
-
-        {screen.name === 'pending' && (
-          <section className="kiosk-card kiosk-setup">
-            <h1>Validation par le responsable</h1>
-            {screen.code ? (
-              <>
-                <p>
-                  Dans l’app du responsable : <strong>Équipe → Terminaux → Valider</strong>, puis
-                  saisir ce code.
-                </p>
-                <div className="kiosk-pairing" aria-label={`Code d’appairage ${screen.code}`}>
-                  {screen.code.slice(0, 3)} {screen.code.slice(3)}
-                </div>
-                {screen.expiresAt && <small>Valable jusqu’à {clock(screen.expiresAt)}</small>}
-              </>
-            ) : (
-              <p>Une demande est en attente. Affichez un nouveau code pour la valider.</p>
-            )}
-            <button className="kiosk-secondary" disabled={busy} onClick={() => void requestApproval()}>
-              Afficher un nouveau code
+            <button className="kiosk-primary" onClick={() => void signOut()}>
+              Reconnecter la tablette
             </button>
           </section>
         )}
 
         {screen.name === 'keypad' && (
           <section className="kiosk-pad-screen">
-            <h1>Pointage</h1>
-            <p className="kiosk-hint">Saisissez votre code personnel</p>
+            <h1>{wanted === 'home' ? 'Pointage' : TABS.find((t) => t.view === wanted)!.label}</h1>
+            <p className="kiosk-hint">
+              {wanted === 'home'
+                ? 'Tapez votre code à 4 chiffres'
+                : 'Tapez votre code pour ouvrir cette page'}
+            </p>
             <div className={`kiosk-dots ${error ? 'shake' : ''}`} aria-hidden>
-              {Array.from({ length: Math.max(length, pin.length) }, (_, i) => (
+              {Array.from({ length }, (_, i) => (
                 <span key={i} className={i < pin.length ? 'filled' : ''} />
               ))}
             </div>
@@ -412,10 +394,10 @@ export default function Pointage({ onSignedOut }: { onSignedOut: () => void }) {
               ))}
               <button
                 className="kiosk-pad-text"
-                onClick={() => (pin.length >= 4 && pin.length < length ? void identify(pin) : setPin(''))}
+                onClick={() => setPin('')}
                 disabled={busy || !pin}
               >
-                {pin.length >= 4 && pin.length < length ? 'Valider' : 'Effacer'}
+                Effacer
               </button>
               <button onClick={() => press('0')} disabled={busy || offline}>
                 0
@@ -430,89 +412,150 @@ export default function Pointage({ onSignedOut }: { onSignedOut: () => void }) {
               </button>
             </div>
             <p className="kiosk-footnote">
-              <ShieldCheck size={13} /> Heure du serveur · code personnel, ne le communiquez pas
+              <ShieldCheck size={13} /> Votre code est personnel, ne le donnez à personne
             </p>
           </section>
         )}
 
         {screen.name === 'person' &&
-          (() => {
-            const p = screen.person;
-            const elapsed = p.status === 'working' ? now - p.receivedAt : 0;
-            return (
-              <section className="kiosk-card kiosk-person">
-                <div className="kiosk-person-top">
-                  <div>
-                    <h1>Bonjour {p.employee.firstName}</h1>
-                    <p>{p.employee.role}</p>
-                  </div>
-                  <span className={`kiosk-status status-${p.status}`}>
-                    <span className="status-dot" />
-                    {STATUS_LABELS[p.status]}
-                  </span>
+          screen.view === 'home' &&
+          (screen.done ? (
+            <section className="kiosk-done">
+              <span className="kiosk-check">
+                <Check size={44} strokeWidth={3} />
+              </span>
+              <h1>{screen.done.label}</h1>
+              <strong>{clock(screen.done.at)}</strong>
+              <p>
+                {screen.done.event === 'out' ? 'Bonne fin de journée' : 'Merci'}{' '}
+                {screen.person.employee.firstName}, c’est enregistré.
+              </p>
+              {screen.person.status === 'working' && (
+                <div className="kiosk-next">
+                  <button className="kiosk-secondary" onClick={() => openTab('temperatures')}>
+                    <Symbol name="temperatures" size={22} /> Températures
+                  </button>
+                  <button className="kiosk-secondary" onClick={() => openTab('stock')}>
+                    <Symbol name="inventory" size={22} /> Stock
+                  </button>
                 </div>
-                {p.startedAt && (
-                  <div className="kiosk-stats">
+              )}
+              <button className="kiosk-primary" onClick={() => reset(screen.person.session)}>
+                Terminé
+              </button>
+            </section>
+          ) : (
+            (() => {
+              const p = screen.person;
+              const elapsed = p.status === 'working' ? Math.max(0, now - p.receivedAt) : 0;
+              const offerNoPhoto =
+                p.photoRequired && (photoTrouble >= 2 || (photoTrouble >= 1 && camera.status === 'blocked'));
+              return (
+                <section className="kiosk-card kiosk-person">
+                  <div className="kiosk-person-top">
                     <div>
-                      <span>Début du service</span>
-                      <strong>{clock(p.startedAt)}</strong>
+                      <h1>Bonjour {p.employee.firstName}</h1>
+                      <p>{p.employee.role}</p>
                     </div>
-                    <div>
-                      <span>Temps de travail</span>
-                      <strong>{duration(p.workedMs + elapsed)}</strong>
-                    </div>
-                    {p.pauseStartedAt && (
-                      <div>
-                        <span>En pause depuis</span>
-                        <strong>{clock(p.pauseStartedAt)}</strong>
+                    <span className={`kiosk-status status-${p.status}`}>
+                      <span className="status-dot" />
+                      {STATUS_LABELS[p.status]}
+                    </span>
+                  </div>
+                  {p.photoRequired && (
+                    <div className="kiosk-camera">
+                      <div className={`kiosk-lens is-${camera.status}`}>
+                        <video ref={camera.attach} autoPlay muted playsInline />
+                        {camera.status !== 'ready' && <Camera size={30} />}
                       </div>
-                    )}
-                  </div>
-                )}
-                {p.legacyPin && (
-                  <p className="kiosk-note">
-                    Votre code doit être renouvelé : demandez un nouveau code au responsable.
-                  </p>
-                )}
-                {error && <p className="kiosk-error" role="alert">{error}</p>}
-                <div className="kiosk-actions">
-                  {p.actions.map((a) => (
-                    <button
-                      key={a}
-                      className={a === 'out' ? 'kiosk-danger' : 'kiosk-primary'}
-                      disabled={busy}
-                      onClick={() => void act(p, a)}
-                    >
-                      {a === 'in' || a === 'resume' ? (
-                        <Play size={20} />
-                      ) : a === 'pause' ? (
-                        <Coffee size={20} />
-                      ) : (
-                        <LogOut size={20} />
+                      <p>
+                        <strong>Regardez la tablette</strong>
+                        La photo est prise quand vous appuyez. Seul le responsable la voit, et elle
+                        est effacée après 30 jours.
+                      </p>
+                    </div>
+                  )}
+                  {p.startedAt && (
+                    <div className="kiosk-stats">
+                      <div>
+                        <span>Début du service</span>
+                        <strong>{clock(p.startedAt)}</strong>
+                      </div>
+                      <div>
+                        <span>Temps de travail</span>
+                        <strong>{duration(p.workedMs + elapsed)}</strong>
+                      </div>
+                      {p.pauseStartedAt && (
+                        <div>
+                          <span>En pause depuis</span>
+                          <strong>{clock(p.pauseStartedAt)}</strong>
+                        </div>
                       )}
-                      {ACTION_LABELS[a]}
+                    </div>
+                  )}
+                  {error && (
+                    <p className="kiosk-error" role="alert">
+                      {error}
+                    </p>
+                  )}
+                  <div className="kiosk-actions">
+                    {p.actions.map((a) => (
+                      <button
+                        key={a}
+                        className={a === 'out' ? 'kiosk-danger' : 'kiosk-primary'}
+                        disabled={busy}
+                        onClick={() => void act(p, a)}
+                      >
+                        {a === 'in' || a === 'resume' ? (
+                          <Play size={20} />
+                        ) : a === 'pause' ? (
+                          <Coffee size={20} />
+                        ) : (
+                          <LogOut size={20} />
+                        )}
+                        {ACTION_LABELS[a]}
+                      </button>
+                    ))}
+                    {offerNoPhoto &&
+                      p.actions.map((a) => (
+                        <button
+                          key={a + '-no-photo'}
+                          className="kiosk-secondary kiosk-no-photo"
+                          disabled={busy}
+                          onClick={() => void act(p, a, true)}
+                        >
+                          {ACTION_LABELS[a]} sans photo
+                          <small>signalé au responsable</small>
+                        </button>
+                      ))}
+                  </div>
+                  <div className="kiosk-links">
+                    <button disabled={busy} onClick={() => void showHours(p)}>
+                      <CalendarDays size={17} /> Mes heures
                     </button>
-                  ))}
-                </div>
-                <div className="kiosk-links">
-                  <button disabled={busy} onClick={() => void showHours(p)}>
-                    <CalendarDays size={17} /> Mes heures
-                  </button>
-                  <button onClick={() => reset(p.session)}>
-                    <X size={17} /> Ce n’est pas moi
-                  </button>
-                </div>
-              </section>
-            );
-          })()}
+                    <button onClick={() => reset(p.session)}>
+                      <X size={17} /> Quitter
+                    </button>
+                  </div>
+                </section>
+              );
+            })()
+          ))}
 
-        {screen.name === 'hours' && (
+        {screen.name === 'person' && screen.view === 'stock' && (
+          <KioskStock session={screen.person.session} onFail={fail} />
+        )}
+        {screen.name === 'person' && screen.view === 'temperatures' && (
+          <KioskTemperatures session={screen.person.session} onFail={fail} />
+        )}
+
+        {screen.name === 'person' && screen.view === 'hours' && screen.hours && (
           <section className="kiosk-card kiosk-hours">
             <div className="kiosk-person-top">
               <button
                 className="kiosk-icon"
                 aria-label="Retour"
-                onClick={() => setScreen({ name: 'person', person: screen.person })}
+                onClick={() => setScreen({ name: 'person', person: screen.person, view: 'home' })}
               >
                 <ArrowLeft size={20} />
               </button>
@@ -557,40 +600,73 @@ export default function Pointage({ onSignedOut }: { onSignedOut: () => void }) {
           </section>
         )}
 
-        {screen.name === 'done' && (
-          <button className="kiosk-done" onClick={() => reset()}>
-            <span className="kiosk-check">
-              <Check size={44} strokeWidth={3} />
-            </span>
-            <h1>{screen.label}</h1>
-            <strong>{clock(screen.at)}</strong>
-            <p>Merci {screen.firstName}. Heure enregistrée par le serveur.</p>
-          </button>
-        )}
       </main>
 
+      {screen.name === 'person' && !screen.done && remaining <= WARN_MS && remaining > 0 && (
+        <button className="kiosk-idle" onClick={touch}>
+          Fermeture dans {Math.ceil(remaining / 1000)} s · touchez pour rester
+        </button>
+      )}
+
+      {(screen.name === 'keypad' || screen.name === 'person') && (
+        <nav className="kiosk-tabs" aria-label="Pages de la tablette">
+          {TABS.map((t) => {
+            const active = view === t.view || (t.view === 'home' && view === 'hours');
+            const locked = t.view !== 'home' && person?.status !== 'working';
+            return (
+              <button
+                key={t.view}
+                aria-current={active ? 'page' : undefined}
+                onClick={() => openTab(t.view)}
+              >
+                <Symbol name={t.icon} size={24} filled={active} />
+                <span>
+                  {t.label}
+                  {locked && <Lock size={11} aria-label="Code nécessaire" />}
+                </span>
+              </button>
+            );
+          })}
+          {person && (
+            <button className="kiosk-leave" onClick={() => reset(person.session)}>
+              <LogOut size={22} />
+              <span>{person.employee.firstName} · quitter</span>
+            </button>
+          )}
+        </nav>
+      )}
+
       {menu && (
-        <div className="kiosk-sheet" role="dialog" aria-modal="true" aria-label="Terminal">
+        <div className="kiosk-sheet" role="dialog" aria-modal="true" aria-label="Tablette">
           <div className="kiosk-card">
             <div className="kiosk-person-top">
-              <h1>Terminal</h1>
+              <h1>{terminal?.name ?? 'Tablette'}</h1>
               <button className="kiosk-icon" aria-label="Fermer" onClick={() => setMenu(false)}>
                 <X size={20} />
               </button>
             </div>
             <p>
-              {terminal?.name ?? 'Non autorisé'}
-              {terminal?.status === 'active' && terminal.expiresAt
-                ? ` · autorisé jusqu’au ${new Intl.DateTimeFormat('fr-FR', { timeZone: PARIS, day: 'numeric', month: 'long', year: 'numeric' }).format(new Date(terminal.expiresAt))}`
-                : ''}
+              Code oublié ou oubli de pointage : le responsable régularise depuis son application,
+              avec un motif conservé dans l’historique.
             </p>
-            <p className="kiosk-note">
-              Code oublié, erreur ou oubli de pointage : le responsable régularise depuis son
-              application, avec un motif conservé dans l’historique.
-            </p>
-            <button className="kiosk-secondary" onClick={() => void signOut()}>
-              <LogOut size={17} /> Déconnecter ce terminal
-            </button>
+            {menu === 'confirm' ? (
+              <>
+                <p className="kiosk-note">
+                  Plus personne ne pourra pointer ici tant que la tablette ne sera pas reconnectée
+                  avec un code envoyé à l’adresse e-mail du restaurant.
+                </p>
+                <button className="kiosk-danger" onClick={() => void signOut()}>
+                  Oui, déconnecter
+                </button>
+                <button className="kiosk-secondary" onClick={() => setMenu(false)}>
+                  Annuler
+                </button>
+              </>
+            ) : (
+              <button className="kiosk-secondary" onClick={() => setMenu('confirm')}>
+                <LogOut size={17} /> Déconnecter cette tablette
+              </button>
+            )}
           </div>
         </div>
       )}

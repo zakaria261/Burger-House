@@ -3,7 +3,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   Users,
-  BookOpen,
   Plus,
   ChevronRight,
   ChevronLeft,
@@ -47,6 +46,7 @@ import {
   LEGACY_INCOME_CATEGORIES,
   Period,
   Snapshot,
+  STATE_VERSION,
   Tab,
   addDays,
   csv,
@@ -59,9 +59,11 @@ import {
   totals,
 } from '@/lib/model';
 import { Avatar, CategoryIcon, Empty, Modal, SegmentedControl } from './ui';
-import { ClockForm, EmployeeForm, EntryForm, IncomeForm, NoteForm, ShiftForm } from './forms';
+import { ClockForm, EmployeeForm, EntryForm, IncomeForm, ShiftForm } from './forms';
 import Inventory, { StockAlertCard } from './inventory';
 import { PrintStatement, RevenueStatement } from './revenue-statement';
+import Temperatures, { PrintTemperatures, TemperatureCard } from './temperatures';
+import { ClockPhotos } from './clock-photos';
 import { revenueStatement, statementCsv } from '@/lib/revenue';
 import { AppleMark, Symbol } from './symbols';
 import NotificationSettings from './notification-settings';
@@ -78,18 +80,33 @@ type Dialog =
   | { type: 'clock'; id: string; event: 'in' | 'pause' | 'resume' | 'out' }
   | { type: 'employee' }
   | { type: 'shift'; id?: string }
-  | { type: 'note' }
   | { type: 'install' }
   | { type: 'audit' }
   | { type: 'export' }
   | { type: 'archive'; id: string }
   | { type: 'access'; id: string; welcome?: boolean };
+/** Delay before a clock-in or a reading made on the tablet appears here. */
+const SYNC_MS = 5000;
+/** They overwrite what the manager was looking at, so a change elsewhere must be seen first. */
+const REPLACING: Action['type'][] = [
+  'stock.count',
+  'stock.item.save',
+  'shift.correct',
+  'temperature.correct',
+  'equipment.save',
+];
+/** The version prevents an app update from reading a copy written by an older one. */
+const remember = (data: Snapshot) => {
+  try {
+    localStorage.setItem('bh-cache-live', JSON.stringify({ ...data, version: STATE_VERSION }));
+  } catch {}
+};
 const NAV = [
   { id: 'overview', label: 'Résumé', short: 'Résumé', symbol: 'summary' },
   { id: 'ledger', label: 'Activité', short: 'Activité', symbol: 'activity' },
   { id: 'inventory', label: 'Inventaire', short: 'Stock', symbol: 'inventory' },
   { id: 'team', label: 'Équipe', short: 'Équipe', symbol: 'team' },
-  { id: 'notebook', label: 'Notes de service', short: 'Notes', symbol: 'notes' },
+  { id: 'temperatures', label: 'Températures', short: 'Temp.', symbol: 'temperatures' },
 ] as const;
 // Five tabs on iPhone; settings stay one tap away through the profile button.
 const MOBILE_NAV = NAV;
@@ -98,7 +115,7 @@ const TITLES: Record<Tab, [string, string]> = {
   ledger: ['Activité', 'Recettes, dépenses et justificatifs.'],
   inventory: ['Inventaire', 'Stock, commandes, pertes et DLC.'],
   team: ['Équipe', 'Pointages et temps de travail.'],
-  notebook: ['Notes', 'Les informations du prochain service.'],
+  temperatures: ['Températures', 'Relevés des frigos et des congélateurs.'],
   settings: ['Réglages', 'Votre restaurant, vos préférences.'],
 };
 const incomeTitle = (e: Entry) =>
@@ -152,9 +169,8 @@ export default function Cockpit({ onRoleChange }: { onRoleChange?: () => void } 
   const [dialog, setDialog] = useState<Dialog>(null);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState('all');
-  const [noteFilter, setNoteFilter] = useState('all');
   const [now, setNow] = useState(Date.now());
-  const [printing, setPrinting] = useState(false);
+  const [printing, setPrinting] = useState<false | 'revenue' | { month: string }>(false);
   const [ready, setReady] = useState(false);
   const lock = useRef(false);
   const latest = useRef<Snapshot | null>(null);
@@ -193,7 +209,7 @@ export default function Cockpit({ onRoleChange }: { onRoleChange?: () => void } 
         cache: 'no-store',
         headers:
           !initial && latest.current
-            ? { 'If-None-Match': `"live-${latest.current.revision}"` }
+            ? { 'If-None-Match': `"live-v${STATE_VERSION}-${latest.current.revision}"` }
             : {},
       });
       if (res.status === 304) {
@@ -225,14 +241,15 @@ export default function Cockpit({ onRoleChange }: { onRoleChange?: () => void } 
         throw new Error(data?.error || 'Le serveur du restaurant est temporairement indisponible.');
       if (!data?.state || !Array.isArray(data.state.entries))
         throw new Error('Réponse du serveur invalide.');
+      // A slow answer must not replace what this phone has just saved.
+      if (!initial && latest.current && data.revision < latest.current.revision) return;
       latest.current = data;
       setSnapshot(data);
+      setNow(Date.now());
       setRequiresSignIn(false);
       setOffline(false);
       setLoadError('');
-      try {
-        localStorage.setItem('bh-cache-live', JSON.stringify(data));
-      } catch {}
+      remember(data);
     } catch (e) {
       const network = !navigator.onLine || e instanceof TypeError;
       setOffline(network);
@@ -243,15 +260,6 @@ export default function Cockpit({ onRoleChange }: { onRoleChange?: () => void } 
             ? e.message
             : 'Connexion au restaurant indisponible.',
       );
-      if (initial) {
-        try {
-          const cached = JSON.parse(localStorage.getItem('bh-cache-live') || 'null');
-          if (cached?.state?.entries) {
-            setSnapshot(cached);
-            latest.current = cached;
-          }
-        } catch {}
-      }
     } finally {
       setLoading(false);
     }
@@ -291,18 +299,30 @@ export default function Cockpit({ onRoleChange }: { onRoleChange?: () => void } 
   }, []);
   useEffect(() => {
     if (!ready) return;
-    setLoading(true);
-    latest.current = null;
-    setSnapshot(null);
-    void refresh(true);
-    const timer = setInterval(() => {
+    // The last known figures appear at once, then the server confirms or replaces them.
+    let cached: (Snapshot & { version?: number }) | null = null;
+    try {
+      cached = JSON.parse(localStorage.getItem('bh-cache-live') || 'null');
+    } catch {}
+    if (cached?.version === STATE_VERSION && Array.isArray(cached.state?.entries)) {
+      latest.current = cached;
+      setSnapshot(cached);
+      setLoading(false);
+    } else setLoading(true);
+    void refresh(!latest.current);
+    const sync = () => {
       if (document.visibilityState === 'visible' && !lock.current) void refresh();
-    }, 20000);
-    const online = () => void refresh();
-    window.addEventListener('online', online);
+    };
+    // An unchanged restaurant costs one tiny answer (304), hence the short interval.
+    const timer = setInterval(sync, SYNC_MS);
+    window.addEventListener('online', sync);
+    window.addEventListener('focus', sync);
+    document.addEventListener('visibilitychange', sync);
     return () => {
       clearInterval(timer);
-      window.removeEventListener('online', online);
+      window.removeEventListener('online', sync);
+      window.removeEventListener('focus', sync);
+      document.removeEventListener('visibilitychange', sync);
     };
   }, [ready, refresh]);
   useEffect(() => {
@@ -328,11 +348,11 @@ export default function Cockpit({ onRoleChange }: { onRoleChange?: () => void } 
   }, [printing]);
   /** A server answer carrying a new snapshot (e.g. a generated code) replaces the local one. */
   const applySnapshot = useCallback((data: Snapshot) => {
+    if (latest.current && data.revision < latest.current.revision) return;
     latest.current = data;
     setSnapshot(data);
-    try {
-      localStorage.setItem('bh-cache-live', JSON.stringify(data));
-    } catch {}
+      setNow(Date.now());
+    remember(data);
   }, []);
   const mutate = async (action: Action, closeAfter = true, toastError = !closeAfter) => {
     if (lock.current || offline || loadError || !snapshot) return false;
@@ -340,15 +360,23 @@ export default function Cockpit({ onRoleChange }: { onRoleChange?: () => void } 
     setBusy(true);
     setError('');
     try {
-      const res = await fetch('/api/state', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action,
-          revision: snapshot.revision,
-          requestId: crypto.randomUUID(),
-        }),
-      });
+      const requestId = crypto.randomUUID();
+      const send = () =>
+        fetch('/api/state', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action,
+            revision: (latest.current ?? snapshot).revision,
+            requestId,
+          }),
+        });
+      let res = await send();
+      if (res.status === 409 && !REPLACING.includes(action.type)) {
+        // The tablet saved something in between. An addition is still valid: send it again.
+        await refresh();
+        res = await send();
+      }
       const data = await res.json();
       if (!res.ok) {
         if ([401, 403, 409].includes(res.status)) await refresh();
@@ -356,9 +384,8 @@ export default function Cockpit({ onRoleChange }: { onRoleChange?: () => void } 
       }
       latest.current = data;
       setSnapshot(data);
-      try {
-        localStorage.setItem('bh-cache-' + mode, JSON.stringify(data));
-      } catch {}
+      setNow(Date.now());
+      remember(data);
       haptic('success');
       if (closeAfter) close();
       setToast(
@@ -506,7 +533,7 @@ export default function Cockpit({ onRoleChange }: { onRoleChange?: () => void } 
   }
   function printStatement() {
     close();
-    setPrinting(true);
+    setPrinting('revenue');
   }
   function exportShifts() {
     if (!state) return;
@@ -603,9 +630,6 @@ export default function Cockpit({ onRoleChange }: { onRoleChange?: () => void } 
                 <Symbol name={n.symbol} size={19} filled />
               </span>
               {n.label}
-              {n.id === 'notebook' && !!state?.notes.filter((n) => !n.done).length && (
-                <span className="nav-count">{state.notes.filter((n) => !n.done).length}</span>
-              )}
             </button>
           ))}
         </nav>
@@ -737,17 +761,6 @@ export default function Cockpit({ onRoleChange }: { onRoleChange?: () => void } 
                     Ajouter un salarié
                   </button>
                 </>
-              )}
-              {tab === 'notebook' && (
-                <button
-                  className="button button-primary"
-                  aria-label="Ajouter une note"
-                  disabled={!state || unavailable}
-                  onClick={() => open({ type: 'note' })}
-                >
-                  <Plus size={18} />
-                  Nouvelle note
-                </button>
               )}
             </div>
           </div>
@@ -1052,23 +1065,10 @@ export default function Cockpit({ onRoleChange }: { onRoleChange?: () => void } 
                               </div>
                             )}
                           </section>
-                          <section className="notebook-preview">
-                            <span className="notebook-label">
-                              <Symbol name="notes" size={20} filled />
-                              Note de service
-                            </span>
-                            <h3>
-                              {state.notes.find((n) => !n.done)?.title ?? 'Aucune note en attente'}
-                            </h3>
-                            <p>
-                              {state.notes.find((n) => !n.done)?.body ??
-                                'Les informations du prochain service ont leur place ici. Ajoutez votre première note.'}
-                            </p>
-                            <button className="text-button" onClick={() => selectTab('notebook')}>
-                              Ouvrir le cahier
-                              <ArrowUpRight size={16} />
-                            </button>
-                          </section>
+                          <TemperatureCard
+                            state={state}
+                            onOpen={() => selectTab('temperatures')}
+                          />
                         </div>
                       </div>
                       <section className="panel breakdown-panel">
@@ -1276,6 +1276,7 @@ export default function Cockpit({ onRoleChange }: { onRoleChange?: () => void } 
                   )}
                   {tab === 'inventory' && (
                     <Inventory
+                      onSnapshot={applySnapshot}
                       state={state}
                       submit={(action) =>
                         unavailable
@@ -1317,6 +1318,16 @@ export default function Cockpit({ onRoleChange }: { onRoleChange?: () => void } 
                         </button>
                       </div>
 
+                      {state.employees.some((e) => e.active && e.pinStatus === 'legacy') && (
+                        <p className="info-box team-renew">
+                          Les codes ont maintenant 4 chiffres. Donnez un nouveau code à :{' '}
+                          {state.employees
+                            .filter((e) => e.active && e.pinStatus === 'legacy')
+                            .map((e) => e.name)
+                            .join(', ')}
+                          . Touchez « Code à renouveler » sur leur fiche.
+                        </p>
+                      )}
                       <div className="employee-grid">
                         {state.employees
                           .filter((e) => e.active)
@@ -1518,6 +1529,13 @@ export default function Cockpit({ onRoleChange }: { onRoleChange?: () => void } 
                           <div className="inline-empty">Aucun pointage sur cette période.</div>
                         )}
                       </section>
+                      <ClockPhotos
+                        state={state}
+                        now={now}
+                        busy={busy}
+                        unavailable={unavailable}
+                        mutate={mutate}
+                      />
                       <TeamSecurity
                         state={state}
                         now={now}
@@ -1531,94 +1549,17 @@ export default function Cockpit({ onRoleChange }: { onRoleChange?: () => void } 
                       </p>
                     </>
                   )}
-                  {tab === 'notebook' && (
-                    <>
-                      <div className="notebook-toolbar">
-                        <div className="filter-tabs">
-                          {[
-                            ['all', 'Toutes les notes'],
-                            ['Service', 'Service'],
-                            ['À commander', 'À commander'],
-                            ['Équipe', 'Équipe'],
-                          ].map(([v, l]) => (
-                            <button
-                              key={v}
-                              className={noteFilter === v ? 'active' : ''}
-                              onClick={() => setNoteFilter(v)}
-                            >
-                              {l}
-                            </button>
-                          ))}
-                        </div>
-                        <span className="muted">
-                          {state.notes.filter((n) => !n.done).length} en attente
-                        </span>
-                      </div>
-                      <div className="notes-grid">
-                        {state.notes
-                          .filter((n) => noteFilter === 'all' || n.category === noteFilter)
-                          .map((n) => (
-                            <article
-                              className={`note-card note-${n.category === 'Service' ? 'service' : n.category === 'Équipe' ? 'team' : 'order'} ${n.done ? 'note-done' : ''}`}
-                              key={n.id}
-                            >
-                              <div className="note-top">
-                                <span>{n.category}</span>
-                                <button
-                                  className={`note-check ${n.done ? 'checked' : ''}`}
-                                  aria-pressed={n.done}
-                                  aria-label={`${n.done ? 'Réouvrir' : 'Terminer'} : ${n.title}`}
-                                  disabled={busy || unavailable}
-                                  onClick={() =>
-                                    void mutate({ type: 'note.toggle', id: n.id }, false)
-                                  }
-                                >
-                                  {n.done ? <Check size={17} /> : <span />}
-                                </button>
-                              </div>
-                              <h3>{n.title}</h3>
-                              <p>{n.body}</p>
-                              <div className="note-bottom">
-                                <span>
-                                  {frenchDate(today(new Date(n.createdAt)), {
-                                    day: 'numeric',
-                                    month: 'short',
-                                  })}
-                                </span>
-                                <BookOpen size={17} />
-                              </div>
-                            </article>
-                          ))}
-                        {!state.notes.length && (
-                          <div className="panel full">
-                            <Empty
-                              title="Le prochain service commence ici"
-                              body="Une commande à passer, une consigne ou une idée ? Gardez-en une trace pour l’équipe."
-                              action={
-                                <button
-                                  className="button button-primary"
-                                  onClick={() => open({ type: 'note' })}
-                                >
-                                  <Plus size={17} />
-                                  Écrire une note
-                                </button>
-                              }
-                            />
-                          </div>
-                        )}
-                        <button
-                          className="add-note-card"
-                          disabled={unavailable}
-                          onClick={() => open({ type: 'note' })}
-                        >
-                          <span>
-                            <Plus size={25} />
-                          </span>
-                          <strong>Nouvelle note</strong>
-                          <p>Ajouter une information de service.</p>
-                        </button>
-                      </div>
-                    </>
+                  {tab === 'temperatures' && (
+                    <Temperatures
+                      state={state}
+                      mutate={mutate}
+                      busy={busy}
+                      error={error}
+                      clearError={clearError}
+                      unavailable={unavailable}
+                      download={download}
+                      onPrint={(month) => setPrinting({ month })}
+                    />
                   )}
                   {tab === 'settings' && (
                     <div className="settings-grid">
@@ -1629,7 +1570,7 @@ export default function Cockpit({ onRoleChange }: { onRoleChange?: () => void } 
                           <div>
                             <h3>Burger House</h3>
                             <p>Saint-Rambert-d’Albon</p>
-                            <span className="soft-label">Le cockpit · version 3.0</span>
+                            <span className="soft-label">Le cockpit · version 3.1</span>
                           </div>
                         </div>
                         {snapshot.user && (
@@ -1810,7 +1751,7 @@ export default function Cockpit({ onRoleChange }: { onRoleChange?: () => void } 
                         <div className="setting-row">
                           <span>
                             Sauvegarde complète
-                            <small>Export JSON du registre, des notes et des pointages.</small>
+                            <small>Export JSON : registre, stock, températures et pointages.</small>
                           </span>
                           <button
                             className="icon-button"
@@ -1853,7 +1794,7 @@ export default function Cockpit({ onRoleChange }: { onRoleChange?: () => void } 
           </div>
           <footer className="app-footer">
             <span>Burger House · Saint-Rambert-d’Albon</span>
-            <span>Le cockpit 3.0</span>
+            <span>Le cockpit 3.1</span>
           </footer>
         </main>
       </div>
@@ -1965,16 +1906,6 @@ export default function Cockpit({ onRoleChange }: { onRoleChange?: () => void } 
             </Modal>
           ) : null;
         })()}
-      {dialog?.type === 'note' && (
-        <Modal
-          title="Nouvelle note"
-          subtitle="Une information pour l’équipe."
-          onClose={close}
-          closing={sheetClosing}
-        >
-          <NoteForm {...props} />
-        </Modal>
-      )}
       {dialog?.type === 'details' &&
         state &&
         (() => {
@@ -2083,7 +2014,7 @@ export default function Cockpit({ onRoleChange }: { onRoleChange?: () => void } 
             ) : (
               <Empty
                 title="Tout commence ici"
-                body="Les nouvelles écritures, notes et pointages apparaîtront dans cet historique."
+                body="Les nouvelles écritures, températures et pointages apparaîtront dans cet historique."
               />
             )}
           </div>
@@ -2143,7 +2074,10 @@ export default function Cockpit({ onRoleChange }: { onRoleChange?: () => void } 
           </div>
         </Modal>
       )}
-      {printing && <PrintStatement statement={statement} period={period} />}
+      {printing === 'revenue' && <PrintStatement statement={statement} period={period} />}
+      {printing && printing !== 'revenue' && state && (
+        <PrintTemperatures state={state} month={printing.month} />
+      )}
       {dialog?.type === 'access' &&
         state &&
         (() => {

@@ -1,18 +1,17 @@
 import type { Pool } from 'pg';
-import { createHash, timingSafeEqual } from 'node:crypto';
 import type { Authenticated } from './auth/principal';
 import { createPostgresStore } from './postgres';
 import { applyAction, publicState, verifyLegacyPin, ValidationError } from './engine';
 import { isSameOrigin } from './origin';
-import { generatePin, pinIndex, pinLength } from './pin';
-import { closeEmployeeSessions, journal, TERMINAL_DAYS } from './staff';
+import { generatePin, pinIndex } from './pin';
+import { CLOCK_PHOTO_DAYS, MAX_PHOTO_BODY, parsePhoto, saveStockPhoto } from './photos';
+import { closeEmployeeSessions, journal } from './staff';
 
 const reply = (data: unknown, status = 200) =>
   Response.json(data, {
     status,
     headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' },
   });
-const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 /** Manager-only routes. Every call re-checks the role on the server. */
@@ -30,31 +29,21 @@ export async function teamHandler(
   if (request.method === 'GET') {
     if (action === 'terminals') {
       const r = await db.query(
-        `SELECT id,name,status,requested_at,approved_at,approved_by,expires_at,last_seen_at,
-                revoked_at,revoked_by,revoke_reason,pairing_expires_at,key_thumbprint
-         FROM terminals ORDER BY (status='revoked'), requested_at DESC LIMIT 50`,
+        `SELECT id,name,status,approved_at,last_seen_at,revoked_at FROM terminals
+         WHERE status <> 'pending' AND (status='active' OR revoked_at > now() - interval '30 days')
+         ORDER BY (status='revoked'), last_seen_at DESC NULLS LAST LIMIT 30`,
       );
       return reply({
         terminals: r.rows.map((t) => ({
           id: t.id,
           name: t.name,
-          status:
-            t.status === 'active' && t.expires_at && new Date(t.expires_at) <= new Date()
-              ? 'expired'
-              : t.status,
-          requestedAt: t.requested_at,
-          approvedAt: t.approved_at,
-          approvedBy: t.approved_by,
-          expiresAt: t.expires_at,
+          status: t.status,
+          connectedAt: t.approved_at,
           lastSeenAt: t.last_seen_at,
           revokedAt: t.revoked_at,
-          revokedBy: t.revoked_by,
-          revokeReason: t.revoke_reason,
-          pairingExpiresAt: t.pairing_expires_at,
-          fingerprint: String(t.key_thumbprint).slice(0, 8),
         })),
-        validityDays: TERMINAL_DAYS(),
         networkRule: !!process.env.TERMINAL_ALLOWED_IPS?.trim(),
+        photoDays: CLOCK_PHOTO_DAYS,
       });
     }
     if (action === 'journal') {
@@ -84,10 +73,11 @@ export async function teamHandler(
   if (!request.headers.get('content-type')?.includes('application/json'))
     return reply({ error: 'Format JSON requis.' }, 415);
   const raw = await request.text();
-  if (raw.length > 2000) return reply({ error: 'Envoi trop volumineux.' }, 413);
+  if (raw.length > (action === 'stock-photo' ? MAX_PHOTO_BODY : 2000)) return reply({ error: 'Envoi trop volumineux.' }, 413);
   let body: Record<string, unknown>;
   try {
     body = JSON.parse(raw);
+    if (!body || typeof body !== 'object') throw new Error();
   } catch {
     return reply({ error: 'Requête JSON invalide.' }, 400);
   }
@@ -103,7 +93,7 @@ export async function teamHandler(
       const others = snapshot.state.employees.filter((e) => e.id !== employeeId);
       const taken = new Set(others.map((e) => e.pinIndex).filter(Boolean));
       const legacy = others.filter((e) => e.active && !e.pinIndex && e.pinHash);
-      const pin = await generatePin(pinLength(), async (candidate) => {
+      const pin = await generatePin(async (candidate) => {
         if (taken.has(await pinIndex(candidate))) return true;
         for (const e of legacy) if (await verifyLegacyPin(candidate, e)) return true;
         return false;
@@ -120,7 +110,7 @@ export async function teamHandler(
         if (e instanceof ValidationError) return reply({ error: e.message }, 400);
         throw e;
       }
-      const saved = await store.update('live', snapshot.revision, next, assign, async (c) => {
+      const saved = await store.update('live', snapshot.revision, next, snapshot.state, assign, async (c) => {
         await closeEmployeeSessions(c, employeeId);
         await journal(c, {
           outcome: 'pin_reset',
@@ -139,6 +129,20 @@ export async function teamHandler(
     return reply({ error: 'Modification simultanée. Réessayez.' }, 409);
   }
 
+  if (action === 'stock-photo') {
+    // photo: null removes the picture.
+    const photo = body.photo === null ? null : parsePhoto(body.photo);
+    if (body.photo !== null && !photo) return reply({ error: 'Photo illisible.' }, 400);
+    try {
+      await saveStockPhoto(db, String(body.itemId ?? ''), photo, actor);
+    } catch (e) {
+      if (e instanceof ValidationError) return reply({ error: e.message }, 409);
+      throw e;
+    }
+    const snapshot = await createPostgresStore(db).read('live');
+    return reply({ state: publicState(snapshot!.state), revision: snapshot!.revision });
+  }
+
   if (action === 'terminal') {
     const id = String(body.id ?? '');
     if (!uuid.test(id)) return reply({ error: 'Terminal introuvable.' }, 404);
@@ -146,62 +150,11 @@ export async function teamHandler(
     const r = await db.query('SELECT * FROM terminals WHERE id=$1', [id]);
     const t = r.rows[0];
     if (!t) return reply({ error: 'Terminal introuvable.' }, 404);
-    if (op === 'approve') {
-      if (t.status !== 'pending') return reply({ error: 'Aucune demande en attente.' }, 409);
-      if (!t.pairing_expires_at || new Date(t.pairing_expires_at) <= new Date())
-        return reply(
-          { error: 'Le code d’appairage a expiré. Générez-en un nouveau sur le terminal.' },
-          410,
-        );
-      const code = String(body.code ?? '').replace(/\s/g, '');
-      const expected = Buffer.from(t.pairing_code_hash ?? '');
-      const given = Buffer.from(sha256(id + ':' + code));
-      if (!/^\d{6}$/.test(code) || expected.length !== given.length || !timingSafeEqual(expected, given)) {
-        // Five wrong codes cancel the request: the terminal must ask again.
-        const f = await db.query(
-          `UPDATE terminals SET pairing_failures = pairing_failures + 1,
-             status = CASE WHEN pairing_failures + 1 >= 5 THEN 'revoked' ELSE status END,
-             revoked_at = CASE WHEN pairing_failures + 1 >= 5 THEN now() ELSE revoked_at END,
-             revoke_reason = CASE WHEN pairing_failures + 1 >= 5 THEN 'Trop de codes d’appairage incorrects' ELSE revoke_reason END
-           WHERE id=$1 RETURNING pairing_failures`,
-          [id],
-        );
-        await journal(db, {
-          outcome: 'pairing_failed',
-          source: 'admin',
-          terminalId: id,
-          actor,
-        });
-        return reply(
-          {
-            error:
-              f.rows[0].pairing_failures >= 5
-                ? 'Demande annulée après trop d’essais. Recommencez depuis le terminal.'
-                : 'Code incorrect. Saisissez le code affiché sur le terminal.',
-          },
-          400,
-        );
-      }
-      const name =
-        typeof body.name === 'string' && body.name.trim().length >= 2
-          ? body.name.trim().slice(0, 40)
-          : t.name;
-      await db.query(
-        `UPDATE terminals SET status='active', name=$2, approved_at=now(), approved_by=$3,
-           expires_at = now() + ($4::int * interval '1 day'), pairing_code_hash=NULL, pairing_expires_at=NULL
-         WHERE id=$1 AND status='pending'`,
-        [id, name, actor, TERMINAL_DAYS()],
-      );
-      await journal(db, { outcome: 'terminal_approved', source: 'admin', terminalId: id, actor });
-      return reply({ success: true });
-    }
-    if (op === 'renew') {
-      if (t.status !== 'active') return reply({ error: 'Seul un terminal autorisé se renouvelle.' }, 409);
-      await db.query(
-        `UPDATE terminals SET expires_at = now() + ($2::int * interval '1 day') WHERE id=$1 AND status='active'`,
-        [id, TERMINAL_DAYS()],
-      );
-      await journal(db, { outcome: 'terminal_renewed', source: 'admin', terminalId: id, actor });
+    if (op === 'rename') {
+      const name = typeof body.name === 'string' ? body.name.trim() : '';
+      if (name.length < 2 || name.length > 40)
+        return reply({ error: 'Le nom doit contenir de 2 à 40 caractères.' }, 400);
+      await db.query('UPDATE terminals SET name=$2 WHERE id=$1', [id, name]);
       return reply({ success: true });
     }
     if (op === 'revoke') {
@@ -218,10 +171,15 @@ export async function teamHandler(
           'UPDATE staff_sessions SET closed_at=now() WHERE terminal_id=$1 AND closed_at IS NULL',
           [id],
         );
+        // The device is signed out too: it needs a new code from the restaurant's mailbox.
+        await client.query(
+          'UPDATE device_sessions SET revoked_at=now() WHERE id=$1 AND revoked_at IS NULL',
+          [t.device_id],
+        );
         await journal(client, { outcome: 'terminal_revoked', source: 'admin', terminalId: id, actor });
         await client.query('COMMIT');
       } catch (e) {
-        await client.query('ROLLBACK');
+        await client.query('ROLLBACK').catch(() => {});
         throw e;
       } finally {
         client.release();

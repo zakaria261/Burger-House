@@ -42,6 +42,11 @@ export default function Root() {
     }
   }, []);
   useEffect(() => {
+    // The last space opens at once; the server's answer corrects it if anything changed.
+    try {
+      const last = localStorage.getItem(ROLE_KEY);
+      if (last === 'staff' || last === 'admin') setRole(last);
+    } catch {}
     void check();
   }, [check]);
   const recheck = useCallback(() => void check(), [check]);

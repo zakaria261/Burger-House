@@ -72,8 +72,11 @@ export function detectAnomalies(state: Pick<State, 'shifts'>, now = Date.now()):
     });
   for (const s of recent) {
     const start = Date.parse(s.startedAt);
+    // Someone who has just clocked in can be a few seconds ahead of this device's clock.
+    const justStarted = !s.endedAt && start > now && start <= now + LIMITS.futureToleranceMs;
+    if (justStarted) continue;
     const end = s.endedAt ? Date.parse(s.endedAt) : now;
-    const pauseRunning = s.pauseStartedAt ? now - Date.parse(s.pauseStartedAt) : 0;
+    const pauseRunning = s.pauseStartedAt ? Math.max(0, now - Date.parse(s.pauseStartedAt)) : 0;
     const totalPause = s.pauseMs + (s.endedAt ? 0 : pauseRunning);
     if (
       !Number.isFinite(start) ||

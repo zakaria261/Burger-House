@@ -1,12 +1,15 @@
 import { Pool } from 'pg';
 import { readdirSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-const url = process.env.DIRECT_DATABASE_URL;
-if (!url) throw new Error('DIRECT_DATABASE_URL est requis pour les migrations.');
+// The direct connection is preferred; one transaction also works through the pooled one.
+const url = process.env.DIRECT_DATABASE_URL || process.env.DATABASE_URL;
+if (!url) throw new Error('DIRECT_DATABASE_URL (ou DATABASE_URL) est requis pour les migrations.');
 const pool = new Pool({ connectionString: url, max: 1 });
 const client = await pool.connect();
 try {
   await client.query('BEGIN');
+  // The restaurant keeps working: give up rather than block its requests for long.
+  await client.query("SET LOCAL lock_timeout = '15s'");
   await client.query('SELECT pg_advisory_xact_lock(724401)');
   await client.query(
     'CREATE TABLE IF NOT EXISTS app_migrations (name text PRIMARY KEY, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())',

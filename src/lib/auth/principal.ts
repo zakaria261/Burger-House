@@ -8,6 +8,19 @@ export type Authenticated = {
   role: Role;
   finish(response: Response): Response;
 };
+export function signedInAfterRevocation(signedInAt: unknown, revokedAt: Date | null) {
+  if (!revokedAt) return true;
+  const at = new Date(signedInAt as string | Date).getTime();
+  return Number.isFinite(at) && at > revokedAt.getTime();
+}
+async function lastRevocation(db: Pool, email: string): Promise<Date | null> {
+  const r = await db.query(
+    `SELECT max(t.revoked_at) AS at FROM terminals t JOIN device_sessions d ON d.id = t.device_id
+     WHERE d.email = $1 AND t.revoked_by IS NOT NULL`,
+    [email.trim().toLowerCase()],
+  );
+  return r.rows[0]?.at ?? null;
+}
 /**
  * Identifies the device and its role. The role is fixed when the device signs in and is checked
  * again on every request against ADMIN_EMAILS / STAFF_EMAILS, so removing an address revokes it.
@@ -18,12 +31,17 @@ export async function authenticate(
 ): Promise<Authenticated | null> {
   let token = cookieToken(request);
   let device = await readDevice(db, token);
+  // An address moved from one list to the other must be able to sign in again on this device.
+  if (device && roleForEmail(device.user.email) !== device.role) device = null;
   if (!device) {
     if (!process.env.NEON_AUTH_BASE_URL) return null;
     const { data: session } = await authServer().getSession();
     if (!session?.user || !session.user.emailVerified) return null;
     const role = roleForEmail(session.user.email);
     if (!role) return null;
+    // A tablet revoked by the manager needs a new sign-in with the code received by email.
+    if (role === 'staff' && !signedInAfterRevocation(session.session?.createdAt, await lastRevocation(db, session.user.email)))
+      return null;
     const user = {
       id: session.user.id,
       email: session.user.email.toLowerCase(),
@@ -33,7 +51,6 @@ export async function authenticate(
     token = created.token;
     device = { deviceId: created.id, user, role };
   }
-  if (roleForEmail(device.user.email) !== device.role) return null;
   return {
     ...device,
     finish(response: Response) {

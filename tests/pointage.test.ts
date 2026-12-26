@@ -1,46 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { generatePin, isPredictablePin, pinIndex, pinLength } from '../src/lib/pin';
+import { generatePin, isPredictablePin, PIN_LENGTH, pinIndex } from '../src/lib/pin';
 import { applyAction, hashPin, initialState, publicState } from '../src/lib/engine';
 import { handleState, type Store } from '../src/lib/api';
 import { detectAnomalies } from '../src/lib/anomalies';
 import { findEmployeeByPin, ownHours, staffView } from '../src/lib/staff';
 import type { Snapshot, State } from '../src/lib/model';
-import {
-  canonical,
-  checkSignedRequest,
-  ipAllowed,
-  sha256Hex,
-  signCanonical,
-  validPublicKey,
-  type TerminalKey,
-} from '../src/lib/terminal-signature';
+import { ipAllowed } from '../src/lib/network';
 
 process.env.PIN_PEPPER ??= 'x'.repeat(40);
 
 test('les codes prévisibles sont refusés et les codes générés sont sûrs', async () => {
-  for (const pin of [
-    '000000',
-    '111111',
-    '123456',
-    '654321',
-    '890123',
-    '135791',
-    '121212',
-    '123123',
-    '112233',
-    '123321',
-    '159753',
-    '250190', // date de naissance JJMMAA
-    '19900525', // AAAAMMJJ
-  ])
+  for (const pin of ['0000', '1111', '1234', '4321', '7890', '1212', '1122', '1221', '1990', '2580'])
     assert.equal(isPredictablePin(pin), true, pin);
-  for (const pin of ['482917', '709364', '836051']) assert.equal(isPredictablePin(pin), false, pin);
-  assert.equal(pinLength(), 6);
+  for (const pin of ['4829', '7093', '8360']) assert.equal(isPredictablePin(pin), false, pin);
+  assert.equal(PIN_LENGTH, 4);
   const seen = new Set<string>();
   for (let i = 0; i < 200; i++) {
-    const pin = await generatePin(6, (p) => seen.has(p));
-    assert.match(pin, /^\d{6}$/);
+    const pin = await generatePin((p) => seen.has(p));
+    assert.match(pin, /^\d{4}$/);
     assert.equal(isPredictablePin(pin), false);
     assert.equal(seen.has(pin), false);
     seen.add(pin);
@@ -177,42 +155,6 @@ test('l’API générale refuse les actions réservées au serveur', async () =>
   assert.equal(body.includes('pinHash'), false);
 });
 
-test('la signature du terminal protège la méthode, le chemin, le corps et l’heure', async () => {
-  const keys = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, [
-    'sign',
-    'verify',
-  ])) as CryptoKeyPair;
-  const jwk = (await crypto.subtle.exportKey('jwk', keys.publicKey)) as TerminalKey;
-  assert.equal(validPublicKey(jwk), true);
-  assert.equal(validPublicKey({ ...jwk, d: 'secret' }), false);
-  const build = async (body: string, path = '/api/staff/clock', ts = Date.now(), sent = body) => {
-    const id = crypto.randomUUID();
-    const sig = await signCanonical(
-      keys.privateKey,
-      canonical('POST', path, String(ts), id, await sha256Hex(body)),
-    );
-    return checkSignedRequest(
-      new Request('https://bh.test/api/staff/clock', {
-        method: 'POST',
-        headers: { 'x-bh-timestamp': String(ts), 'x-bh-request-id': id, 'x-bh-signature': sig },
-        body: sent,
-      }),
-      sent,
-      jwk,
-    );
-  };
-  assert.equal((await build('{"event":"in"}')).ok, true);
-  assert.deepEqual(await build('{"event":"in"}', '/api/staff/clock', Date.now(), '{"event":"out"}'), {
-    ok: false,
-    reason: 'invalid',
-  });
-  assert.equal((await build('{}', '/api/staff/identify')).ok, false);
-  assert.deepEqual(await build('{}', '/api/staff/clock', Date.now() - 5 * 60000), {
-    ok: false,
-    reason: 'expired',
-  });
-});
-
 test('la règle réseau facultative accepte seulement les adresses du restaurant', () => {
   assert.equal(ipAllowed('198.51.100.7', ''), true);
   assert.equal(ipAllowed('203.0.113.42', '203.0.113.0/24'), true);
@@ -247,4 +189,12 @@ test('les anomalies sont signalées sans modifier les heures', async () => {
   // A normal service crossing midnight is not an anomaly.
   assert.equal(kinds.some((k) => k.endsWith(':night')), false);
   assert.equal(JSON.stringify(state), before);
+});
+
+test('un salarié qui vient de pointer n’est pas signalé si l’horloge du téléphone retarde un peu', () => {
+  const now = Date.parse('2026-03-10T09:00:00Z');
+  const shift = (seconds: number) =>
+    ({ id: 's', employeeId: 'e', startedAt: new Date(now + seconds * 1000).toISOString(), pauseMs: 0 }) as State['shifts'][number];
+  assert.equal(detectAnomalies({ shifts: [shift(20)] }, now).length, 0);
+  assert.equal(detectAnomalies({ shifts: [shift(3600)] }, now)[0].kind, 'inconsistent');
 });

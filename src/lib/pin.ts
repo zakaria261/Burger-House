@@ -1,8 +1,8 @@
 /**
  * Personal clock-in codes.
  *
- * A six-digit code has very little entropy: a slow hash alone would not stop someone who
- * stole the database from trying the million possibilities. The code is therefore keyed
+ * A four-digit code has very little entropy: a slow hash alone would not stop someone who
+ * stole the database from trying the ten thousand possibilities. The code is therefore keyed
  * with a server secret (PIN_PEPPER, never stored in the database or sent to the browser):
  * `HMAC-SHA-256(PIN_PEPPER, code)`. The digest is deterministic, which lets the server
  * identify the employee from the code alone and enforce one code per employee.
@@ -15,13 +15,8 @@ export class PinConfigError extends Error {}
 function env(name: string): string | undefined {
   return typeof process !== 'undefined' ? process.env?.[name] : undefined;
 }
-export const PIN_MIN_LENGTH = 6;
-export const PIN_MAX_LENGTH = 8;
-/** Configurable with PIN_LENGTH (6 to 8 digits), six by default. */
-export function pinLength() {
-  const n = Number(env('PIN_LENGTH') || PIN_MIN_LENGTH);
-  return Number.isInteger(n) && n >= PIN_MIN_LENGTH && n <= PIN_MAX_LENGTH ? n : PIN_MIN_LENGTH;
-}
+/** Four digits, as asked by the restaurant: short to type, backed by the lock and the picture. */
+export const PIN_LENGTH = 4;
 const DEV_PEPPER = 'burger-house-local-development-pepper-not-for-production';
 function pepper() {
   const value = env('PIN_PEPPER');
@@ -55,58 +50,19 @@ export async function pinIndex(pin: string) {
   );
 }
 export const PIN_INDEX_PATTERN = /^hmac1:[0-9a-f]{64}$/;
-const COMMON = new Set([
-  '159753',
-  '357951',
-  '147258',
-  '258369',
-  '369258',
-  '789456',
-  '456789',
-  '456123',
-  '123789',
-  '147852',
-  '963852',
-  '142536',
-  '102030',
-  '010203',
-  '753159',
-  '951753',
-  '852456',
-  '741852',
-]);
-const validDay = (d: number, m: number) => m >= 1 && m <= 12 && d >= 1 && d <= 31;
-/** Birthdays and dates are the first codes someone would try. */
+const COMMON = new Set(['2580', '0852', '1379', '9731', '1397', '7931', '1470', '3690']);
+/** Birthdays and years are the first codes a colleague would try. */
 function looksLikeDate(pin: string) {
-  const n = (from: number, len: number) => Number(pin.slice(from, from + len));
-  if (pin.length === 6)
-    return (
-      validDay(n(0, 2), n(2, 2)) || // JJMMAA
-      validDay(n(2, 2), n(0, 2)) || // MMJJAA
-      validDay(n(4, 2), n(2, 2)) // AAMMJJ
-    );
-  if (pin.length === 8) {
-    const year = (y: number) => y >= 1930 && y <= 2049;
-    return (
-      (validDay(n(0, 2), n(2, 2)) && year(n(4, 4))) ||
-      (year(n(0, 4)) && validDay(n(6, 2), n(4, 2)))
-    );
-  }
-  return false;
+  const [a, b] = [Number(pin.slice(0, 2)), Number(pin.slice(2))];
+  const validDay = (d: number, m: number) => m >= 1 && m <= 12 && d >= 1 && d <= 31;
+  return validDay(a, b) || validDay(b, a) || (Number(pin) >= 1930 && Number(pin) <= 2049);
 }
 export function isPredictablePin(pin: string) {
-  if (!/^\d+$/.test(pin)) return true;
+  if (!/^\d{4}$/.test(pin)) return true;
   const digits = [...pin].map(Number);
-  if (new Set(digits).size < 3) return true; // 111111, 121212, 112211
+  if (new Set(digits).size < 3) return true; // 1111, 1212, 1122
   const steps = digits.slice(1).map((x, i) => (x - digits[i] + 10) % 10);
-  if (steps.every((s) => s === steps[0])) return true; // 123456, 987654, 135791
-  for (const period of [2, 3, 4])
-    if (pin.length % period === 0 && pin === pin.slice(0, period).repeat(pin.length / period))
-      return true; // 123123
-  if (pin === [...pin].reverse().join('')) return true; // 123321
-  if (pin.length % 2 === 0 && /^(\d)\1(\d)\2(\d)\3/.test(pin)) return true; // 112233
-  if (pin.length % 2 === 0 && pin.slice(0, pin.length / 2) === pin.slice(pin.length / 2))
-    return true;
+  if (steps.every((s) => s === steps[0])) return true; // 1234, 9876, 1357
   return COMMON.has(pin) || looksLikeDate(pin);
 }
 function randomDigit() {
@@ -118,11 +74,10 @@ function randomDigit() {
   }
 }
 export async function generatePin(
-  length = pinLength(),
   taken: (pin: string) => boolean | Promise<boolean> = () => false,
 ) {
   for (let attempt = 0; attempt < 500; attempt++) {
-    const pin = Array.from({ length }, randomDigit).join('');
+    const pin = Array.from({ length: PIN_LENGTH }, randomDigit).join('');
     if (!isPredictablePin(pin) && !(await taken(pin))) return pin;
   }
   throw new Error('Impossible de générer un code disponible.');

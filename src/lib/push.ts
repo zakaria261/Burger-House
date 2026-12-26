@@ -78,6 +78,28 @@ export async function enqueueClock(client: PoolClient, state: State, action?: Ac
     [audit.id, JSON.stringify(payload), recipients, action.event],
   );
 }
+/** Security notice sent to every phone of the managers, whatever their clock preferences. */
+export async function enqueueNotice(db: Pool | PoolClient, body: string) {
+  const recipients = pushRecipients();
+  if (!recipients.length || !pushConfig(recipients[0]).recipientConfigured) return;
+  const eventId = randomUUID();
+  await db.query(
+    `INSERT INTO push_deliveries(id,event_id,subscription_id,payload)
+     SELECT gen_random_uuid(),$1,s.id,$2 FROM push_subscriptions s JOIN device_sessions d ON d.id=s.device_id
+     WHERE s.owner_email=ANY($3::text[]) AND d.revoked_at IS NULL`,
+    [
+      eventId,
+      JSON.stringify({
+        title: 'Burger House · Équipe',
+        body,
+        eventId,
+        at: new Date().toISOString(),
+        url: '/?tab=team',
+      }),
+      recipients,
+    ],
+  );
+}
 export async function dispatchPush(db: Pool = databasePool(), sender = webpush.sendNotification) {
   const recipients = pushRecipients();
   if (!recipients.length || !pushConfig(recipients[0]).recipientConfigured) return;

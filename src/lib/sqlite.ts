@@ -93,10 +93,8 @@ export const sqliteStore: Store = {
       throw e;
     }
   },
-  async update(mode: Mode, revision: number, state: State) {
-    const previous = await sqliteStore.read(mode);
-    if (!previous || previous.revision !== revision) return false;
-    const diff = changes(previous.state, state);
+  async update(mode: Mode, revision: number, state: State, previous: State) {
+    const diff = changes(previous, state);
     const d = db();
     d.exec('BEGIN IMMEDIATE');
     try {

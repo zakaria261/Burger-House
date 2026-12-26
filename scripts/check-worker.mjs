@@ -66,7 +66,7 @@ assert.equal(empty.state.goal, 0);
 assert.equal(empty.state.employees.length, 0);
 r = await worker.fetch(
   new Request(url + '/api/state?mode=live', {
-    headers: { ...headers, 'If-None-Match': '"live-0"' },
+    headers: { ...headers, 'If-None-Match': r.headers.get('etag') },
   }),
   env,
 );

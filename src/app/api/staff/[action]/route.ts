@@ -3,6 +3,7 @@ import { authenticate } from '@/lib/auth/principal';
 import { databasePool } from '@/lib/postgres';
 import { staffHandler } from '@/lib/staff';
 import { dispatchPush } from '@/lib/push';
+import { purgeClockPhotos } from '@/lib/photos';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 async function handle(request: Request, context: { params: Promise<{ action: string }> }) {
@@ -16,8 +17,14 @@ async function handle(request: Request, context: { params: Promise<{ action: str
     const db = databasePool();
     const principal = await authenticate(request, db);
     const response = await staffHandler(request, action, db, principal);
-    if (action === 'clock' && response.status === 200)
+    // "terminal" may have announced a new device to the manager.
+    if (response.status === 200 && (action === 'clock' || action === 'terminal'))
       after(async () => {
+        try {
+          await purgeClockPhotos(db);
+        } catch {
+          console.error('Photos: purge différée.');
+        }
         try {
           await dispatchPush();
         } catch {

@@ -1,4 +1,4 @@
-import { State } from './model';
+import { DEFAULT_EQUIPMENT, PHOTO_MODES, State } from './model';
 export const collections = [
   'entries',
   'employees',
@@ -7,6 +7,7 @@ export const collections = [
   'audit',
   'stock',
   'stockMoves',
+  'temperatures',
 ] as const;
 export type RecordRow = { kind: (typeof collections)[number]; id: string; data: string };
 export function pack(state: State) {
@@ -15,11 +16,13 @@ export function pack(state: State) {
   );
 }
 export function metadata(state: State) {
-  // Purchase orders are few and short-lived: they live with the metadata, no schema change needed.
+  // Purchase orders and machines are few: they live with the metadata, no schema change needed.
   return JSON.stringify({
     goal: state.goal,
     requestIds: state.requestIds,
     orders: state.orders ?? [],
+    equipment: state.equipment ?? DEFAULT_EQUIPMENT,
+    clockPhoto: state.clockPhoto ?? 'always',
   });
 }
 export function unpack(data: string, rows: RecordRow[]): State {
@@ -33,6 +36,9 @@ export function unpack(data: string, rows: RecordRow[]): State {
     stock: [],
     stockMoves: [],
     orders: Array.isArray(base.orders) ? base.orders : [],
+    temperatures: [],
+    equipment: Array.isArray(base.equipment) ? base.equipment : structuredClone(DEFAULT_EQUIPMENT),
+    clockPhoto: PHOTO_MODES.includes(base.clockPhoto) ? base.clockPhoto : 'always',
     goal: base.goal,
     requestIds: base.requestIds ?? [],
   };
@@ -46,6 +52,7 @@ export function unpack(data: string, rows: RecordRow[]): State {
   s.audit.sort((a, b) => b.at.localeCompare(a.at));
   s.stock.sort((a, b) => a.name.localeCompare(b.name, 'fr'));
   s.stockMoves.sort((a, b) => b.at.localeCompare(a.at));
+  s.temperatures.sort((a, b) => b.at.localeCompare(a.at));
   return s;
 }
 export function changes(before: State, after: State) {
