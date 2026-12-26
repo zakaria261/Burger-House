@@ -1,5 +1,5 @@
 'use client';
-import { useMemo, useState, type ComponentProps } from 'react';
+import { useEffect, useMemo, useState, type ComponentProps } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
@@ -7,6 +7,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  FileText,
   Pencil,
   Plus,
   Printer,
@@ -50,6 +51,22 @@ const longDay = (date: string) => format(date, { weekday: 'long', day: 'numeric'
 const time = (value: string) => format(value, { hour: '2-digit', minute: '2-digit' });
 const actorName = (actor: string) => (actor.includes('@') ? actor.split('@')[0] : actor);
 
+const loadPdf = () => import('@/lib/temperature-pdf');
+/** The record stays complete without its logo, e.g. on a poor connection. */
+const loadLogo = () =>
+  fetch('/logo-burger-house.jpg')
+    .then((r) => (r.ok ? r.blob() : Promise.reject()))
+    .then(
+      (blob) =>
+        new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = reject;
+          reader.readAsDataURL(blob);
+        }),
+    )
+    .catch(() => undefined);
+
 type Sheet =
   | null
   | { type: 'add'; date: string }
@@ -64,7 +81,7 @@ type Props = {
   error: string;
   clearError: () => void;
   unavailable: boolean;
-  download: (name: string, content: string) => void;
+  download: (name: string, content: string | Blob, type?: string) => void;
   onPrint: (month: string) => void;
 };
 
@@ -81,6 +98,11 @@ export default function Temperatures({
   const now = today();
   const [month, setMonth] = useState(now.slice(0, 7));
   const [sheet, setSheet] = useState<Sheet>(null);
+  const [pdf, setPdf] = useState<'' | 'working' | 'failed'>('');
+  // Loaded ahead: iPhone and iPad only open the share sheet right after the tap.
+  useEffect(() => {
+    void loadPdf().catch(() => {});
+  }, []);
   const machines = useMemo(() => monthEquipment(state, month), [state, month]);
   const days = useMemo(
     () => monthDays(month).map((d) => dayTemperatures(state, d)),
@@ -104,6 +126,20 @@ export default function Temperatures({
   const correcting =
     sheet?.type === 'correct' ? state.temperatures.find((t) => t.id === sheet.id) : undefined;
 
+  async function exportPdf() {
+    setPdf('working');
+    try {
+      const [{ temperaturePdf }, logo] = await Promise.all([loadPdf(), loadLogo()]);
+      download(
+        `burger-house-temperatures-${month}.pdf`,
+        temperaturePdf(state, month, { logo }).output('blob'),
+        'application/pdf',
+      );
+      setPdf('');
+    } catch {
+      setPdf('failed');
+    }
+  }
   function exportMonth() {
     download(
       `burger-house-temperatures-${month}.csv`,
@@ -211,8 +247,18 @@ export default function Temperatures({
             <button className="button button-secondary" onClick={() => onPrint(month)}>
               <Printer size={16} /> Imprimer
             </button>
+            <button
+              className="button button-primary"
+              disabled={pdf === 'working'}
+              onClick={() => void exportPdf()}
+            >
+              <FileText size={16} /> {pdf === 'working' ? 'Création…' : 'Exporter en PDF'}
+            </button>
           </div>
         </header>
+        {pdf === 'failed' && (
+          <p className="form-error">Le PDF n’a pas pu être créé. Vérifiez la connexion et réessayez.</p>
+        )}
         <div className="temps-scroll">
           <table className="temps-table">
             <TableHead machines={machines} />

@@ -8193,8 +8193,7 @@ button.access-pill {
   font-size: 13px;
   color: var(--danger);
 }
-.access-archive {
-  color: var(--secondary);
+.access-remove {
   justify-content: flex-start;
   margin-top: 4px;
   padding-top: 14px;
@@ -9365,6 +9364,128 @@ button.access-pill {
   .temp-form fieldset {
     padding: 4px 14px;
   }
+}
+.remove-choices {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.remove-choices legend {
+  margin-bottom: 10px;
+  font-size: 13px;
+  color: var(--secondary);
+}
+.remove-choices label {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 15px;
+  border: 1.5px solid var(--separator);
+  border-radius: 16px;
+  cursor: pointer;
+}
+.remove-choices label:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.remove-choices input {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  margin: 1px 0 0;
+  accent-color: var(--accent);
+}
+.remove-choices strong,
+.remove-choices small {
+  display: block;
+}
+.remove-choices strong {
+  font-size: 14px;
+  line-height: 1.4;
+}
+.remove-choices small,
+.remove-note {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--secondary);
+}
+.remove-choices small {
+  margin-top: 4px;
+}
+.remove-warning,
+.remove-warning > svg {
+  color: var(--danger);
+}
+.remove-warning {
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+}
+.remove-field {
+  display: grid;
+  gap: 9px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.remove-choices .choice-erase:has(input:checked) {
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 6%, transparent);
+}
+.remove-choices .choice-erase input {
+  accent-color: var(--danger);
+}
+.remove-field input {
+  width: 100%;
+  min-width: 0;
+  min-height: 48px;
+  padding: 11px 14px;
+  border: 1px solid var(--separator);
+  border-radius: 13px;
+  background: var(--surface-secondary);
+  color: var(--ink);
+  font: inherit;
+  font-size: 16px;
+}
+.former-staff {
+  margin-top: 20px;
+  padding: 0 22px;
+}
+.former-staff summary {
+  padding: 18px 0;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.former-staff ul {
+  margin: 0;
+  padding: 0 0 10px;
+  list-style: none;
+}
+.former-staff li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 0;
+  border-top: 0.5px solid var(--separator);
+}
+.former-staff li > div:not(.avatar) {
+  flex: 1;
+  min-width: 0;
+}
+.former-staff strong,
+.former-staff small {
+  display: block;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.former-staff small {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--secondary);
+}
+.former-staff .text-button {
+  flex-shrink: 0;
+  color: var(--danger);
 }
 @media print {
   .print-temps {

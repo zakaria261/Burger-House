@@ -19,7 +19,7 @@ Ce document décrit le pointage par code personnel et photo sur la tablette du r
 - **Affichage unique** : le responsable voit le code une seule fois, à la génération, et le remet au salarié en main propre. Personne, responsable compris, ne peut le relire ensuite.
 - **Stockage** : la base conserve uniquement une empreinte `HMAC-SHA-256(PIN_PEPPER, code)`. Le secret `PIN_PEPPER` reste dans les variables du serveur. Une copie de la base ne suffit donc pas à retrouver les codes. Ni les codes ni les empreintes ne sont envoyés au navigateur, et ils n'apparaissent jamais dans les journaux.
 - **Réinitialisation** : un nouveau code invalide immédiatement l'ancien et ferme les sessions en cours de ce salarié.
-- **Révocation et départ** : la révocation ou l'archivage supprime l'empreinte. Le code ne fonctionne plus nulle part.
+- **Révocation et départ** : la révocation du code ou le retrait de l'équipe supprime l'empreinte. Le code ne fonctionne plus nulle part.
 - **Désactivation temporaire** : l'interrupteur « Autoriser le pointage » bloque le salarié sans supprimer son code.
 - **Anciens codes** : les codes à 6 chiffres ne passent plus sur la tablette et sont signalés « Code à renouveler ». Les tout premiers codes à 4 chiffres restent acceptés. Si deux salariés ont le même ancien code, le terminal refuse de deviner et demande un renouvellement.
 
@@ -117,7 +117,12 @@ Le journal indique « Trop d'essais ». Le blocage se lève seul. Si cela se ré
 Déconnectez-la tout de suite (**Équipe → Tablettes de pointage → Déconnecter**). Plus aucun pointage ni consultation n'y est possible. Si la boîte e-mail du compte Pointage était ouverte sur l'appareil, changez son mot de passe.
 
 **Départ d'un salarié**
-Terminez son service s'il est ouvert, puis archivez-le. Son code est révoqué, et ses heures restent dans l'historique et les exports.
+Équipe → « … » sur sa carte → **Supprimer ce salarié**. Deux choix :
+
+- **Retirer de l'équipe et garder ses heures** : pour un vrai départ. Son code est révoqué, ses heures restent dans l'historique et les exports. Un service resté en pause est terminé au début de la pause. Un service en cours demande l'heure de fin. Dans les deux cas, l'horaire d'origine est conservé dans les corrections.
+- **Tout effacer** : pour un compte de test ou une erreur. Sa fiche, ses pointages et ses photos sont supprimés sans retour possible, après saisie de son nom. Les relevés de température qu'il a signés restent, ainsi qu'une ligne dans le journal d'activité.
+
+Les salariés retirés restent visibles dans « Anciens salariés », en bas de l'onglet Équipe.
 
 ## 7. Information des salariés (RGPD et droit du travail)
 

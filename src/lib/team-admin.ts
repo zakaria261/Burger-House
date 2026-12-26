@@ -129,6 +129,36 @@ export async function teamHandler(
     return reply({ error: 'Modification simultanée. Réessayez.' }, 409);
   }
 
+  if (action === 'employee-delete') {
+    // Everything goes in one transaction: the employee, their shifts, photos and open sessions.
+    const id = String(body.employeeId ?? '');
+    const remove = {
+      type: 'employee.delete' as const,
+      id,
+      confirmation: String(body.confirmation ?? ''),
+    };
+    const store = createPostgresStore(db);
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const snapshot = await store.read('live');
+      if (!snapshot?.state.employees.some((e) => e.id === id))
+        return reply({ error: 'Salarié introuvable.' }, 404);
+      let next;
+      try {
+        next = await applyAction(snapshot.state, remove, new Date(), actor);
+      } catch (e) {
+        if (e instanceof ValidationError) return reply({ error: e.message }, 400);
+        throw e;
+      }
+      const saved = await store.update('live', snapshot.revision, next, snapshot.state, remove, async (c) => {
+        await closeEmployeeSessions(c, id);
+        await c.query("DELETE FROM photos WHERE kind='clock' AND employee_id=$1", [id]);
+        await journal(c, { outcome: 'employee_deleted', source: 'admin', employeeId: id, actor });
+      });
+      if (saved) return reply({ state: publicState(next), revision: snapshot.revision + 1 });
+    }
+    return reply({ error: 'Modification simultanée. Réessayez.' }, 409);
+  }
+
   if (action === 'stock-photo') {
     // photo: null removes the picture.
     const photo = body.photo === null ? null : parsePhoto(body.photo);
