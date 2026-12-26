@@ -163,7 +163,7 @@ export function EmployeeAccess({
           <strong className={`access-pill tone-${status.tone}`}>{status.label}</strong>
           {employee.pinSetAt && <small>Généré le {day(employee.pinSetAt)}</small>}
           {employee.pinStatus === 'legacy' && (
-            <small>Ancien code choisi à la main : renouvelez-le pour un code sûr à 6 chiffres.</small>
+            <small>Ancien code : les codes ont maintenant 4 chiffres, générez-en un nouveau.</small>
           )}
         </div>
         <button
@@ -236,16 +236,10 @@ export function EmployeeAccess({
 type TerminalRow = {
   id: string;
   name: string;
-  status: 'pending' | 'active' | 'expired' | 'revoked';
-  requestedAt: string;
-  approvedAt: string | null;
-  approvedBy: string | null;
-  expiresAt: string | null;
+  status: 'active' | 'revoked';
+  connectedAt: string | null;
   lastSeenAt: string | null;
   revokedAt: string | null;
-  revokeReason: string | null;
-  pairingExpiresAt: string | null;
-  fingerprint: string;
 };
 type JournalRow = {
   id: string;
@@ -260,6 +254,8 @@ type JournalRow = {
 };
 const OUTCOMES: Record<string, [string, 'ok' | 'warn' | 'bad' | 'info']> = {
   ok: ['Pointage enregistré', 'ok'],
+  ok_no_photo: ['Pointage enregistré sans photo', 'warn'],
+  terminal_connected: ['Nouvelle tablette connectée', 'info'],
   identified: ['Salarié identifié', 'info'],
   pin_invalid: ['Code incorrect', 'warn'],
   pin_ambiguous: ['Ancien code partagé par plusieurs salariés', 'warn'],
@@ -269,6 +265,7 @@ const OUTCOMES: Record<string, [string, 'ok' | 'warn' | 'bad' | 'info']> = {
   access_disabled: ['Pointage désactivé pour ce salarié', 'warn'],
   access_revoked: ['Accès retiré', 'warn'],
   session_invalid: ['Session expirée', 'info'],
+  // Kept for the events recorded by the former pairing system.
   signature_invalid: ['Signature du terminal invalide', 'bad'],
   terminal_denied: ['Appareil non autorisé', 'bad'],
   network_denied: ['Réseau non autorisé', 'bad'],
@@ -280,13 +277,6 @@ const OUTCOMES: Record<string, [string, 'ok' | 'warn' | 'bad' | 'info']> = {
   pin_reset: ['Nouveau code généré', 'info'],
 };
 const EVENTS: Record<string, string> = { in: 'arrivée', pause: 'pause', resume: 'reprise', out: 'départ' };
-const TERMINAL_STATUS = {
-  pending: ['En attente', 'warn'],
-  active: ['Autorisé', 'ok'],
-  expired: ['Expiré', 'warn'],
-  revoked: ['Révoqué', 'off'],
-} as const;
-
 /** Terminals, anomalies and the clock journal, in the Team tab. */
 export function TeamSecurity({
   state,
@@ -300,24 +290,22 @@ export function TeamSecurity({
   onCorrect: (shiftId: string) => void;
 }) {
   const [terminals, setTerminals] = useState<TerminalRow[] | null>(null);
-  const [validityDays, setValidityDays] = useState(180);
   const [networkRule, setNetworkRule] = useState(false);
   const [journal, setJournal] = useState<JournalRow[] | null>(null);
   const [error, setError] = useState('');
-  const [approve, setApprove] = useState<{ id: string; code: string; name: string } | null>(null);
+  const [rename, setRename] = useState<{ id: string; name: string } | null>(null);
   const [working, setWorking] = useState('');
   const [showReviewed, setShowReviewed] = useState(false);
   const [journalOpen, setJournalOpen] = useState(false);
 
   const load = useCallback(async () => {
     try {
-      const t = await teamFetch<{ terminals: TerminalRow[]; validityDays: number; networkRule: boolean }>(
-        '/api/team/terminals',
-      );
+      const [t, j] = await Promise.all([
+        teamFetch<{ terminals: TerminalRow[]; networkRule: boolean }>('/api/team/terminals'),
+        teamFetch<{ journal: JournalRow[] }>('/api/team/journal'),
+      ]);
       setTerminals(t.terminals);
-      setValidityDays(t.validityDays);
       setNetworkRule(t.networkRule);
-      const j = await teamFetch<{ journal: JournalRow[] }>('/api/team/journal');
       setJournal(j.journal);
       setError('');
     } catch (e) {
@@ -326,8 +314,9 @@ export function TeamSecurity({
   }, []);
   useEffect(() => {
     void load();
-    // Pending requests appear without reloading the page.
-    const timer = setInterval(() => void load(), 15000);
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') void load();
+    }, 30000);
     return () => clearInterval(timer);
   }, [load]);
 
@@ -337,7 +326,7 @@ export function TeamSecurity({
     try {
       await teamFetch('/api/team/terminal', body);
       haptic('success');
-      setApprove(null);
+      setRename(null);
       await load();
     } catch (e) {
       haptic('error');
@@ -357,10 +346,11 @@ export function TeamSecurity({
       <section className="panel security-panel">
         <header className="panel-header">
           <div>
-            <h2>Terminaux de pointage</h2>
+            <h2>Tablettes de pointage</h2>
             <p>
-              Seuls ces appareils, validés par vous, peuvent enregistrer des horaires. Validité{' '}
-              {validityDays} jours{networkRule ? ' · réseau du restaurant exigé' : ''}.
+              Une tablette connectée une fois avec l’adresse e-mail du restaurant reste autorisée.
+              Rien à valider ensuite.
+              {networkRule ? ' Le réseau du restaurant est exigé.' : ''}
             </p>
           </div>
           <button className="icon-button" aria-label="Actualiser" onClick={() => void load()}>
@@ -371,98 +361,83 @@ export function TeamSecurity({
         {terminals === null && !error && <p className="security-empty">Chargement…</p>}
         {terminals?.length === 0 && (
           <p className="security-empty">
-            Aucun terminal. Connectez la tablette du restaurant avec le compte Pointage, puis
-            demandez l’autorisation depuis la tablette.
+            Aucune tablette. Ouvrez l’application dessus et connectez-la avec l’adresse e-mail du
+            compte Pointage.
           </p>
         )}
         <ul className="terminal-list">
-          {terminals?.map((t) => {
-            const [label, tone] = TERMINAL_STATUS[t.status];
-            return (
-              <li key={t.id} className={`terminal-row terminal-${t.status}`}>
-                <MonitorSmartphone size={20} />
-                <div>
-                  <strong>{t.name}</strong>
-                  <small>
-                    {t.status === 'pending'
-                      ? `Demandé le ${dateTime(t.requestedAt)}`
-                      : t.status === 'revoked'
-                        ? `${t.revokeReason ?? 'Révoqué'}${t.revokedAt ? ` · ${dateTime(t.revokedAt)}` : ''}`
-                        : `${t.expiresAt ? `Jusqu’au ${day(t.expiresAt)}` : ''}${t.lastSeenAt ? ` · actif ${dateTime(t.lastSeenAt)}` : ''}`}
-                    {' · '}clé {t.fingerprint}
-                  </small>
-                  {approve?.id === t.id && (
-                    <form
-                      className="terminal-approve"
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        void terminalOp({ id: t.id, op: 'approve', code: approve.code, name: approve.name });
-                      }}
+          {terminals?.map((t) => (
+            <li key={t.id} className={`terminal-row terminal-${t.status}`}>
+              <MonitorSmartphone size={20} />
+              <div>
+                <strong>{t.name}</strong>
+                <small>
+                  {t.status === 'revoked'
+                    ? `Déconnectée${t.revokedAt ? ` le ${dateTime(t.revokedAt)}` : ''}`
+                    : [
+                        t.connectedAt ? `Connectée le ${dateTime(t.connectedAt)}` : '',
+                        t.lastSeenAt ? `utilisée le ${dateTime(t.lastSeenAt)}` : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                </small>
+                {rename?.id === t.id && (
+                  <form
+                    className="terminal-rename"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void terminalOp({ id: t.id, op: 'rename', name: rename.name });
+                    }}
+                  >
+                    <input
+                      aria-label="Nom de la tablette"
+                      maxLength={40}
+                      value={rename.name}
+                      onChange={(e) => setRename({ id: t.id, name: e.target.value })}
+                      autoFocus
+                    />
+                    <button
+                      className="button button-primary"
+                      disabled={working === t.id || rename.name.trim().length < 2}
                     >
-                      <input
-                        aria-label="Code affiché sur le terminal"
-                        inputMode="numeric"
-                        autoComplete="one-time-code"
-                        placeholder="Code à 6 chiffres"
-                        maxLength={7}
-                        value={approve.code}
-                        onChange={(e) => setApprove({ ...approve, code: e.target.value.replace(/[^\d ]/g, '') })}
-                        autoFocus
-                      />
-                      <input
-                        aria-label="Nom du terminal"
-                        maxLength={40}
-                        value={approve.name}
-                        onChange={(e) => setApprove({ ...approve, name: e.target.value })}
-                      />
-                      <button
-                        className="button button-primary"
-                        disabled={working === t.id || approve.code.replace(/\s/g, '').length !== 6}
-                      >
-                        Autoriser
-                      </button>
-                      <button type="button" className="text-button" onClick={() => setApprove(null)}>
-                        Annuler
-                      </button>
-                    </form>
-                  )}
-                </div>
-                <span className={`access-pill tone-${tone}`}>{label}</span>
+                      Enregistrer
+                    </button>
+                    <button type="button" className="text-button" onClick={() => setRename(null)}>
+                      Annuler
+                    </button>
+                  </form>
+                )}
+              </div>
+              <span className={`access-pill tone-${t.status === 'active' ? 'ok' : 'off'}`}>
+                {t.status === 'active' ? 'Connectée' : 'Déconnectée'}
+              </span>
+              {t.status === 'active' && rename?.id !== t.id && (
                 <div className="terminal-actions">
-                  {t.status === 'pending' && approve?.id !== t.id && (
-                    <button
-                      className="button button-soft"
-                      disabled={unavailable}
-                      onClick={() => setApprove({ id: t.id, code: '', name: t.name })}
-                    >
-                      Valider
-                    </button>
-                  )}
-                  {(t.status === 'active' || t.status === 'expired') && (
-                    <button
-                      className="button button-secondary"
-                      disabled={unavailable || working === t.id}
-                      onClick={() => void terminalOp({ id: t.id, op: 'renew' })}
-                    >
-                      Renouveler
-                    </button>
-                  )}
-                  {t.status !== 'revoked' && (
-                    <button
-                      className="button button-secondary danger-text"
-                      disabled={unavailable || working === t.id}
-                      onClick={() => {
-                        if (confirm(`Révoquer « ${t.name} » ? Il ne pourra plus enregistrer de pointage.`))
-                          void terminalOp({ id: t.id, op: 'revoke' });
-                      }}
-                    >
-                      Révoquer
-                    </button>
-                  )}
+                  <button
+                    className="button button-secondary"
+                    disabled={unavailable}
+                    onClick={() => setRename({ id: t.id, name: t.name })}
+                  >
+                    Renommer
+                  </button>
+                  <button
+                    className="button button-secondary danger-text"
+                    disabled={unavailable || working === t.id}
+                    onClick={() => {
+                      if (
+                        confirm(
+                          `Déconnecter « ${t.name} » ? Il faudra le code envoyé par e-mail pour la remettre en service.`,
+                        )
+                      )
+                        void terminalOp({ id: t.id, op: 'revoke' });
+                    }}
+                  >
+                    Déconnecter
+                  </button>
                 </div>
-              </li>
-            );
-          })}
+              )}
+            </li>
+          ))}
         </ul>
       </section>
 
@@ -513,7 +488,7 @@ export function TeamSecurity({
         <header className="panel-header">
           <div>
             <h2>Journal de pointage</h2>
-            <p>Tentatives, pointages et opérations sur les terminaux. Aucun code n’y figure.</p>
+            <p>Tentatives, pointages et opérations sur les tablettes. Aucun code n’y figure.</p>
           </div>
           <button className="text-button" onClick={() => setJournalOpen((v) => !v)}>
             {journalOpen ? 'Réduire' : 'Afficher'}

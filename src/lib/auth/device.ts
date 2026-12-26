@@ -60,4 +60,8 @@ export async function revokeDevice(db: Pool, token?: string) {
   // Revocation also cancels pending notifications to this phone.
   await db.query('UPDATE device_sessions SET revoked_at=now() WHERE id=$1', [device.deviceId]);
   await db.query('DELETE FROM push_subscriptions WHERE device_id=$1', [device.deviceId]);
+  await db.query(
+    "UPDATE terminals SET status='revoked', revoked_at=now(), revoke_reason='Déconnexion' WHERE device_id=$1 AND status <> 'revoked'",
+    [device.deviceId],
+  );
 }

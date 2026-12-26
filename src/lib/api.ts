@@ -1,15 +1,21 @@
-import { Action, Mode, SERVER_ONLY_ACTIONS, Snapshot, State } from './model';
+import { Action, Mode, SERVER_ONLY_ACTIONS, Snapshot, STATE_VERSION, State } from './model';
+import type { collections } from './records';
 import { isSameOrigin } from './origin';
 import { applyAction, initialState, publicState, ValidationError } from './engine';
 export interface Store {
   revision?(mode: Mode): Promise<number | null>;
-  read(mode: Mode): Promise<Snapshot | null>;
+  /** `kinds` limits the collections that are loaded; the others are left empty. */
+  read(mode: Mode, kinds?: (typeof collections)[number][]): Promise<Snapshot | null>;
   insert(mode: Mode, state: State): Promise<void>;
-  /** `inTransaction` runs inside the write transaction (Postgres): its failure cancels the write. */
+  /**
+   * `previous` is the state read at `revision`: only the differences are written.
+   * `inTransaction` runs inside the write transaction (Postgres): its failure cancels the write.
+   */
   update(
     mode: Mode,
     revision: number,
     state: State,
+    previous: State,
     action?: Action,
     inTransaction?: (client: import('pg').PoolClient) => Promise<void>,
   ): Promise<boolean>;
@@ -17,6 +23,7 @@ export interface Store {
   fail?(key: string): Promise<void>;
   resetFailures?(key: string): Promise<void>;
 }
+const etag = (revision: number) => `"live-v${STATE_VERSION}-${revision}"`;
 const attempts = new Map<string, { count: number; until: number }>();
 const reply = (data: unknown, status = 200) =>
   Response.json(data, {
@@ -32,10 +39,10 @@ export async function handleState(request: Request, store: Store, actor?: string
     const mode: Mode = 'live';
     if (request.method === 'GET' && store.revision) {
       const revision = await store.revision(mode);
-      if (revision !== null && request.headers.get('if-none-match') === `"${mode}-${revision}"`)
+      if (revision !== null && request.headers.get('if-none-match') === etag(revision))
         return new Response(null, {
           status: 304,
-          headers: { ETag: `"${mode}-${revision}"`, 'Cache-Control': 'no-store' },
+          headers: { ETag: etag(revision), 'Cache-Control': 'no-store' },
         });
     }
     let current = await store.read(mode);
@@ -50,7 +57,7 @@ export async function handleState(request: Request, store: Store, actor?: string
         {
           headers: {
             'Cache-Control': 'no-store',
-            ETag: `"${mode}-${current.revision}"`,
+            ETag: etag(current.revision),
             'X-Content-Type-Options': 'nosniff',
           },
         },
@@ -110,7 +117,7 @@ export async function handleState(request: Request, store: Store, actor?: string
       else attempts.delete(key);
     }
     next.requestIds = [...current.state.requestIds.slice(-199), body.requestId];
-    if (!(await store.update(mode, current.revision, next, body.action)))
+    if (!(await store.update(mode, current.revision, next, current.state, body.action)))
       return reply(
         { error: 'Une modification simultanée a été détectée. Actualisez puis réessayez.' },
         409,

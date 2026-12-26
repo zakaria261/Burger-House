@@ -19,9 +19,14 @@ import {
   ClockLog,
   CLOCK_EVENTS,
   Employee,
+  DEFAULT_EQUIPMENT,
+  Equipment,
+  PHOTO_MODES,
+  TemperatureValues,
 } from './model';
+import { formatTemperature, outOfRange } from './temperatures';
 import { formatQty, roundQty } from './inventory';
-import { PIN_INDEX_PATTERN, pinIndex } from './pin';
+import { PIN_INDEX_PATTERN, PIN_LENGTH, pinIndex } from './pin';
 export class ValidationError extends Error {}
 const check = (ok: unknown, message: string) => {
   if (!ok) throw new ValidationError(message);
@@ -137,6 +142,47 @@ const activeItem = (s: State, id: unknown) => {
   check(item, 'Article introuvable ou archivé.');
   return item!;
 };
+const degrees = (n: unknown) => {
+  check(
+    typeof n === 'number' && Number.isFinite(n) && n >= -60 && n <= 60,
+    'Température invalide. Exemple : 3,5 ou -18.',
+  );
+  return Math.round((n as number) * 10) / 10;
+};
+/** `existing` keeps the values of machines retired since the reading being corrected. */
+function temperatureValues(
+  s: State,
+  input: TemperatureValues,
+  existing?: TemperatureValues,
+): TemperatureValues {
+  check(
+    Array.isArray(input.readings) && input.readings.length > 0 && input.readings.length <= 60,
+    'Saisissez au moins une température.',
+  );
+  check(
+    new Set(input.readings.map((r) => r?.equipmentId)).size === input.readings.length,
+    'Une machine est relevée deux fois.',
+  );
+  check(typeof input.note === 'string' && input.note.length <= 500, 'Observation trop longue.');
+  const alerts: Equipment[] = [];
+  const readings = input.readings.map((r) => {
+    const equipment = s.equipment.find(
+      (e) =>
+        e.id === r?.equipmentId &&
+        (e.active || existing?.readings.some((x) => x.equipmentId === e.id)),
+    );
+    check(equipment, 'Machine introuvable.');
+    const value = degrees(r.value);
+    if (outOfRange(equipment!, value)) alerts.push(equipment!);
+    return { equipmentId: equipment!.id, value };
+  });
+  const note = input.note.trim();
+  check(
+    !alerts.length || note.length >= 3,
+    `${alerts.map((e) => e.name).join(', ')} : température hors norme. Écrivez ce qui a été fait.`,
+  );
+  return { readings, note };
+}
 const sameName = (a: string, b: string) =>
   a.trim().toLocaleLowerCase('fr') === b.trim().toLocaleLowerCase('fr');
 
@@ -184,7 +230,8 @@ export function hasPin(employee: Employee) {
   return !!(employee.pinIndex || employee.pinHash);
 }
 export function pinStatus(employee: Employee): NonNullable<Employee['pinStatus']> {
-  return employee.pinIndex ? 'active' : employee.pinHash ? 'legacy' : 'none';
+  if (employee.pinIndex) return employee.pinDigits === PIN_LENGTH ? 'active' : 'legacy';
+  return employee.pinHash ? 'legacy' : 'none';
 }
 /** The one clock state machine, shared by the manager screen and the staff terminal. */
 function clockEvent(
@@ -243,6 +290,8 @@ export async function applyAction(
   s.stock ??= [];
   s.stockMoves ??= [];
   s.orders ??= [];
+  s.temperatures ??= [];
+  s.equipment ??= structuredClone(DEFAULT_EQUIPMENT);
   const at = now.toISOString();
   let message = '';
   switch (action.type) {
@@ -340,6 +389,7 @@ export async function applyAction(
       delete e!.pinIndex;
       delete e!.pinHash;
       delete e!.pinSetAt;
+      delete e!.pinDigits;
       message = `Salarié archivé : ${e!.name} · code de pointage révoqué`;
       break;
     }
@@ -356,6 +406,7 @@ export async function applyAction(
       );
       e!.pinIndex = action.pinIndex;
       e!.pinSetAt = at;
+      e!.pinDigits = PIN_LENGTH;
       delete e!.pinHash;
       message = `${e!.name} · nouveau code de pointage attribué par ${actor}`;
       break;
@@ -366,6 +417,7 @@ export async function applyAction(
       delete e!.pinIndex;
       delete e!.pinHash;
       delete e!.pinSetAt;
+      delete e!.pinDigits;
       message = `${e!.name} · code de pointage révoqué par ${actor}`;
       break;
     }
@@ -390,6 +442,8 @@ export async function applyAction(
         terminalId: action.terminalId,
         requestId: action.requestId,
         actor,
+        ...(action.photoId ? { photoId: action.photoId } : {}),
+        ...(action.photoMissing ? { photoMissing: true as const } : {}),
       });
       break;
     }
@@ -831,6 +885,93 @@ export async function applyAction(
       message = `Livraison${supplier ? ` ${supplier}` : ''}${short ? ` (${short} manquant${short > 1 ? 's' : ''})` : ''} réceptionnée : ${action.lines.length} article${action.lines.length > 1 ? 's' : ''}${action.expense ? ` · dépense ${money(total)}` : ''}`;
       break;
     }
+    case 'stock.photo': {
+      const item = activeItem(s, action.itemId);
+      if (action.photoId) item.photoId = action.photoId;
+      else delete item.photoId;
+      item.updatedAt = at;
+      message = `Photo ${action.photoId ? 'ajoutée' : 'retirée'} : ${item.name} · ${actor}`;
+      break;
+    }
+    case 'clock.photo':
+      check(PHOTO_MODES.includes(action.mode), 'Réglage invalide.');
+      s.clockPhoto = action.mode;
+      message = `Photo au pointage : ${{ always: 'à chaque pointage', random: 'contrôle au hasard', off: 'désactivée' }[action.mode]}`;
+      break;
+    case 'temperature.add':
+    case 'temperature.terminal': {
+      const employee =
+        action.type === 'temperature.terminal'
+          ? s.employees.find((e) => e.id === action.employeeId && e.active)
+          : undefined;
+      check(action.type === 'temperature.add' || employee, 'Salarié introuvable.');
+      const date =
+        action.type === 'temperature.add' && action.date ? day(action.date, now) : today(now);
+      const values = temperatureValues(s, action);
+      s.temperatures.unshift({
+        id: crypto.randomUUID(),
+        date,
+        at,
+        actor: employee?.name ?? actor,
+        ...(employee ? { employeeId: employee.id } : {}),
+        source: employee ? 'terminal' : 'manager',
+        ...values,
+      });
+      const alerts = values.readings.filter((r) =>
+        outOfRange(s.equipment.find((e) => e.id === r.equipmentId)!, r.value),
+      );
+      message = `Températures relevées par ${employee?.name ?? actor} : ${values.readings.length} machine${values.readings.length > 1 ? 's' : ''}${alerts.length ? ` · ALERTE ${alerts.map((r) => `${s.equipment.find((e) => e.id === r.equipmentId)!.name} ${formatTemperature(r.value)}`).join(', ')}` : ''}`;
+      break;
+    }
+    case 'temperature.correct': {
+      const log = s.temperatures.find((t) => t.id === action.id);
+      check(log, 'Relevé introuvable.');
+      const reason = text(action.reason, 300);
+      check(reason.length >= 5, 'Précisez le motif de la correction (5 caractères minimum).');
+      const before = { readings: log!.readings, note: log!.note };
+      Object.assign(log!, temperatureValues(s, action, before));
+      log!.corrections = [...(log!.corrections ?? []), { at, actor, reason, before }];
+      message = `Relevé du ${log!.date.split('-').reverse().join('/')} corrigé par ${actor} : ${reason}`;
+      break;
+    }
+    case 'equipment.save': {
+      const input = action.equipment;
+      check(input && typeof input === 'object', 'Machine invalide.');
+      const name = text(input.name, 40);
+      check(['positive', 'negative'].includes(input.kind), 'Type de machine invalide.');
+      const max = degrees(input.max);
+      const min = input.min === undefined ? undefined : degrees(input.min);
+      check(min === undefined || min < max, 'Le minimum doit être inférieur au maximum.');
+      check(
+        !s.equipment.some((e) => e.active && e.id !== action.id && sameName(e.name, name)),
+        'Une machine porte déjà ce nom.',
+      );
+      const values = { name, kind: input.kind, max };
+      if (action.id) {
+        const e = s.equipment.find((e) => e.id === action.id && e.active);
+        check(e, 'Machine introuvable.');
+        Object.assign(e!, values);
+        if (min === undefined) delete e!.min;
+        else e!.min = min;
+      } else {
+        check(s.equipment.filter((e) => e.active).length < 30, 'Nombre maximal de machines atteint.');
+        s.equipment.push({
+          id: crypto.randomUUID(),
+          ...values,
+          ...(min === undefined ? {} : { min }),
+          active: true,
+        });
+      }
+      message = `Machine ${action.id ? 'modifiée' : 'ajoutée'} : ${name}`;
+      break;
+    }
+    case 'equipment.archive': {
+      const e = s.equipment.find((e) => e.id === action.id && e.active);
+      check(e, 'Machine introuvable.');
+      e!.active = false;
+      message = `Machine retirée : ${e!.name} · ses relevés sont conservés`;
+      break;
+    }
     default:
       throw new ValidationError('Action inconnue.');
   }
@@ -860,6 +1001,9 @@ export async function initialState(): Promise<State> {
     stock: [],
     stockMoves: [],
     orders: [],
+    temperatures: [],
+    equipment: structuredClone(DEFAULT_EQUIPMENT),
+    clockPhoto: 'always',
     goal: 0,
     requestIds: [],
   };

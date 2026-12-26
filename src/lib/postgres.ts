@@ -11,9 +11,14 @@ export function databasePool() {
     pool = new Pool({
       connectionString: process.env.DATABASE_URL,
       max: 5,
-      idleTimeoutMillis: 5000,
-      connectionTimeoutMillis: 15000,
+      // Keeping connections between two clock-ins avoids a new TLS handshake each time.
+      idleTimeoutMillis: 60000,
+      connectionTimeoutMillis: 8000,
+      // A connection cut without notice must fail quickly and be replaced, never freeze a clock-in.
+      query_timeout: 10000,
+      keepAlive: true,
     });
+    pool.on('error', () => console.error('Postgres: connexion inactive perdue.'));
     if (process.env.VERCEL) attachDatabasePool(pool);
   }
   return pool;
@@ -24,35 +29,30 @@ export function createPostgresStore(db: Pool): Store {
       const r = await db.query('SELECT revision FROM app_state WHERE mode = $1', [mode]);
       return r.rows[0]?.revision ?? null;
     },
-    async read(mode: Mode) {
-      const client = await db.connect();
-      try {
-        await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-        const meta = await client.query('SELECT revision,data FROM app_state WHERE mode = $1', [
-          mode,
-        ]);
-        if (!meta.rowCount) {
-          await client.query('COMMIT');
-          return null;
-        }
-        const rows = await client.query(
-          'SELECT kind,id,data FROM app_records WHERE mode = $1 ORDER BY recorded_order',
-          [mode],
-        );
-        await client.query('COMMIT');
-        return {
-          revision: meta.rows[0].revision,
-          state: unpack(
-            JSON.stringify(meta.rows[0].data),
-            rows.rows.map((r) => ({ ...r, data: JSON.stringify(r.data) })) as RecordRow[],
-          ),
-        };
-      } catch (e) {
-        await client.query('ROLLBACK');
-        throw e;
-      } finally {
-        client.release();
-      }
+    async read(mode: Mode, kinds) {
+      // One statement, hence one consistent snapshot and one round trip. The tablet only asks for
+      // the collections it needs, with the shifts of the last two months.
+      const r = await db.query(
+        `SELECT s.revision, s.data, COALESCE((
+           SELECT json_agg(json_build_object('kind', r.kind, 'id', r.id, 'data', r.data) ORDER BY r.recorded_order)
+           FROM app_records r WHERE r.mode = s.mode AND ($2::text[] IS NULL OR (
+             r.kind = ANY($2::text[]) AND (
+               r.kind <> 'shifts' OR r.data->>'endedAt' IS NULL OR r.data->>'startedAt' >= $3)))
+         ), '[]'::json) AS records
+         FROM app_state s WHERE s.mode = $1`,
+        [mode, kinds ?? null, new Date(Date.now() - 62 * 86400000).toISOString()],
+      );
+      if (!r.rowCount) return null;
+      return {
+        revision: r.rows[0].revision,
+        state: unpack(
+          JSON.stringify(r.rows[0].data),
+          (r.rows[0].records as { kind: string; id: string; data: unknown }[]).map((x) => ({
+            ...x,
+            data: JSON.stringify(x.data),
+          })) as RecordRow[],
+        ),
+      };
     },
     async insert(mode: Mode, state: State) {
       const client = await db.connect();
@@ -79,51 +79,45 @@ export function createPostgresStore(db: Pool): Store {
         client.release();
       }
     },
-    async update(mode: Mode, revision: number, state: State, action, inTransaction) {
+    async update(mode, revision, state, previous, action, inTransaction) {
+      const diff = changes(previous, state);
       const client = await db.connect();
+      let broken = false;
       try {
         await client.query('BEGIN');
-        const meta = await client.query(
-          'SELECT revision,data FROM app_state WHERE mode = $1 FOR UPDATE',
-          [mode],
+        // The revision is the lock: `previous` was read at this revision, so it is still exact.
+        const claimed = await client.query(
+          'UPDATE app_state SET revision = revision + 1, data = $1, token = $2 WHERE mode = $3 AND revision = $4',
+          [metadata(state), crypto.randomUUID(), mode, revision],
         );
-        if (!meta.rowCount || meta.rows[0].revision !== revision) {
+        if (!claimed.rowCount) {
           await client.query('ROLLBACK');
           return false;
         }
-        const rows = await client.query(
-          'SELECT kind,id,data FROM app_records WHERE mode = $1 ORDER BY recorded_order',
-          [mode],
-        );
-        const previous = unpack(
-          JSON.stringify(meta.rows[0].data),
-          rows.rows.map((r) => ({ ...r, data: JSON.stringify(r.data) })) as RecordRow[],
-        );
-        const diff = changes(previous, state);
-        for (const r of diff.put)
+        if (diff.put.length)
           await client.query(
-            'INSERT INTO app_records(mode,kind,id,data) VALUES ($1,$2,$3,$4) ON CONFLICT(mode,kind,id) DO UPDATE SET data = EXCLUDED.data',
-            [mode, r.kind, r.id, r.data],
+            `INSERT INTO app_records(mode,kind,id,data)
+             SELECT $1, x.kind, x.id, x.data::jsonb
+             FROM unnest($2::text[],$3::text[],$4::text[]) WITH ORDINALITY AS x(kind,id,data,n) ORDER BY x.n
+             ON CONFLICT(mode,kind,id) DO UPDATE SET data = EXCLUDED.data`,
+            [mode, diff.put.map((r) => r.kind), diff.put.map((r) => r.id), diff.put.map((r) => r.data)],
           );
-        for (const r of diff.remove)
-          await client.query('DELETE FROM app_records WHERE mode = $1 AND kind = $2 AND id = $3', [
-            mode,
-            r.kind,
-            r.id,
-          ]);
-        await client.query(
-          'UPDATE app_state SET revision = revision + 1, data = $1, token = $2 WHERE mode = $3',
-          [metadata(state), crypto.randomUUID(), mode],
-        );
+        if (diff.remove.length)
+          await client.query(
+            `DELETE FROM app_records r USING unnest($2::text[],$3::text[]) AS x(kind,id)
+             WHERE r.mode = $1 AND r.kind = x.kind AND r.id = x.id`,
+            [mode, diff.remove.map((r) => r.kind), diff.remove.map((r) => r.id)],
+          );
         await enqueueClock(client, state, action);
         if (inTransaction) await inTransaction(client);
         await client.query('COMMIT');
         return true;
       } catch (e) {
-        await client.query('ROLLBACK');
+        broken = e instanceof Error && /timeout|terminated/i.test(e.message);
+        if (!broken) await client.query('ROLLBACK').catch(() => {});
         throw e;
       } finally {
-        client.release();
+        client.release(broken);
       }
     },
     async failures(key) {

@@ -8,7 +8,7 @@ La version 3 ne contient aucun mode de démonstration et n’injecte ni chiffre 
 
 - Recettes classées par canal (CB, Mypos, espèces ou Uber) et dépenses suivies par catégorie, fournisseur ou salarié, avec quantités et prix unitaires. Les nouvelles recettes séparent les quatre canaux sans possibilité de sélectionner un paiement incohérent.
 - Ajout des salariés avec code personnel, début de service, pauses, reprise et départ.
-- Cahier de service, objectif à définir, exports CSV et sauvegarde JSON sans codes de pointage.
+- Relevés de température, objectif à définir, exports CSV et sauvegarde JSON sans codes de pointage.
 - Annulation d’une écriture sans suppression de sa trace.
 
 ## Dépenses sans libellé
@@ -66,8 +66,6 @@ NEON_AUTH_COOKIE_SECRET      Secret aléatoire d’au moins 32 caractères
 ADMIN_EMAILS                 Adresses autorisées séparées par des virgules
 STAFF_EMAILS                 Compte partagé de la tablette de pointage
 PIN_PEPPER                   Secret des codes de pointage (32 caractères minimum)
-PIN_LENGTH                   Facultatif : 6 à 8 chiffres (6 par défaut)
-TERMINAL_VALIDITY_DAYS       Facultatif : validité d’un terminal (180 jours par défaut)
 TERMINAL_ALLOWED_IPS         Facultatif : réseau du restaurant (IP ou plages CIDR)
 ```
 
@@ -75,13 +73,13 @@ TERMINAL_ALLOWED_IPS         Facultatif : réseau du restaurant (IP ou plages CI
 
 ### Migrations
 
-Le schéma Postgres est versionné dans `migrations/postgres/`. Appliquer les migrations avant de publier une nouvelle version nécessitant un changement de schéma :
+Le schéma Postgres est versionné dans `migrations/postgres/`. Sur Vercel, la commande de build `npm run build:vercel` les applique automatiquement avant chaque mise en production : si une migration échoue, le build échoue et la version en ligne reste en place. Les déploiements de prévisualisation ne modifient jamais la base. Pour les appliquer à la main :
 
 ```sh
 npm run db:migrate
 ```
 
-Le script utilise la connexion directe, une transaction et un verrou. Il refuse une migration déjà appliquée dont le contenu aurait changé. Aucune migration n’est exécutée au cours des requêtes utilisateur.
+Le script utilise la connexion directe (`DIRECT_DATABASE_URL`, sinon `DATABASE_URL`), une transaction et un verrou. Il refuse une migration déjà appliquée dont le contenu aurait changé. Aucune migration n’est exécutée au cours des requêtes utilisateur.
 
 ### Accès privé
 
@@ -95,9 +93,15 @@ Une API indisponible et une véritable coupure réseau sont signalées séparém
 
 ## Pointage des salariés
 
-La tablette du restaurant, connectée au compte Pointage et autorisée par le responsable, sert de borne de pointage. Le salarié tape son code personnel, puis commence, met en pause, reprend ou termine son service. Il peut aussi consulter ses propres heures. Les codes sont générés par le serveur, affichés une seule fois au responsable et conservés sous forme d’empreinte HMAC. Chaque requête du terminal est signée par une clé non exportable propre à l’appareil. La migration `0004_staff_terminals.sql` est requise.
+La tablette du restaurant est connectée une fois au compte Pointage avec le code reçu par e-mail ; elle reste ensuite autorisée, sans autre validation. Le salarié tape son code à 4 chiffres, puis commence, met en pause, reprend ou termine son service. Une photo est prise au moment du pointage et n’est visible que par le responsable (réglage « Toujours », « Au hasard » ou « Jamais », suppression après 30 jours). Une fois en service, le salarié ouvre les onglets **Stock** (quantités et photos des produits, sans prix) et **Températures**.
 
 Fonctionnement, garanties, limites, procédures d’incident et information des salariés : [docs/pointage-salaries.md](docs/pointage-salaries.md).
+
+## Températures
+
+L’onglet **Températures** remplace la feuille Excel : une ligne par jour, les machines positives puis négatives, les observations et les initiales. L’équipe saisit les relevés sur la tablette après avoir pointé ; le responsable peut en ajouter, saisir un jour noté sur papier, corriger avec un motif, régler les machines et leurs plages, exporter en CSV et imprimer sur une page A4. Une valeur hors plage exige une observation. Les plages par défaut (0 à 4 °C, −18 °C maximum) sont à vérifier selon le plan de maîtrise sanitaire du restaurant.
+
+Les anciennes notes de service ne sont plus affichées, mais restent dans la base et la sauvegarde JSON.
 
 ## Pointages oubliés et corrections
 
@@ -148,7 +152,7 @@ Le test d’intégration Postgres nécessite une branche de test séparée, une 
 node --env-file=.env.database-test --import tsx --test tests/postgres.test.ts tests/staff.test.ts
 ```
 
-`tests/staff.test.ts` attaque directement les API : séparation des rôles, terminal non autorisé, signature falsifiée, rejeu, identifiant de salarié forcé, force brute, révocation, expiration et règle réseau.
+`tests/staff.test.ts` attaque directement les API : séparation des rôles, photo exigée et protégée, stock et températures fermés avant le pointage, identifiant de salarié forcé, rejeu, force brute, tablette déconnectée et règle réseau.
 
 Le dépôt conserve aussi le packaging historique Sites / Cloudflare D1 :
 

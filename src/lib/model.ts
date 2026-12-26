@@ -1,6 +1,8 @@
 export type Mode = 'live';
+/** Changes with the shape of the state, so a cached copy from an older version is never reused. */
+export const STATE_VERSION = 5;
 export type Period = 'day' | 'month' | 'year';
-export type Tab = 'overview' | 'ledger' | 'inventory' | 'team' | 'notebook' | 'settings';
+export type Tab = 'overview' | 'ledger' | 'inventory' | 'team' | 'temperatures' | 'settings';
 export const INCOME_CATEGORIES = ['CB', 'Mypos', 'Espèces', 'Uber'] as const;
 export type IncomeChannel = (typeof INCOME_CATEGORIES)[number];
 export const LEGACY_INCOME_CATEGORIES = ['Sur place', 'À emporter', 'Livraison'] as const;
@@ -43,6 +45,8 @@ export type Employee = {
   /** HMAC-SHA-256 of the code with the server secret PIN_PEPPER. Never sent to the browser. */
   pinIndex?: string;
   pinSetAt?: string;
+  /** Length of the current code: codes of a former length must be renewed. */
+  pinDigits?: number;
   /** Computed for the browser only: the digests themselves are stripped. */
   pinStatus?: 'active' | 'legacy' | 'none';
   /** The manager can suspend clocking without archiving the employee. */
@@ -58,6 +62,10 @@ export type ClockLog = {
   terminalId?: string;
   requestId?: string;
   actor?: string;
+  /** Picture taken by the tablet at this event (manager only, deleted after 30 days). */
+  photoId?: string;
+  /** A picture was expected but the camera was not available. */
+  photoMissing?: true;
 };
 export type ShiftTimes = {
   startedAt: string;
@@ -163,6 +171,7 @@ export type StockItem = StockItemInput & {
   createdAt: string;
   updatedAt: string;
   lastCountedAt?: string;
+  photoId?: string;
 };
 export type PurchaseOrder = {
   id: string;
@@ -194,6 +203,45 @@ export type StockMove = {
   actor: string;
   at: string;
 };
+export type EquipmentKind = 'positive' | 'negative';
+export type EquipmentInput = {
+  name: string;
+  kind: EquipmentKind;
+  /** Highest accepted temperature, in °C. */
+  max: number;
+  /** Lowest accepted temperature (fridges only: below it, food freezes). */
+  min?: number;
+};
+export type Equipment = EquipmentInput & { id: string; active: boolean };
+/** Same machines, same order as the restaurant's former Excel sheet. */
+export const DEFAULT_EQUIPMENT: Equipment[] = [
+  ['double', 'Double', 'positive'],
+  ['table-pizza', 'Table à pizza', 'positive'],
+  ['table-tacos', 'Table à tacos', 'positive'],
+  ['table-tiroir', 'Table tiroir', 'negative'],
+  ['table-2-portes', 'Table 2 portes', 'negative'],
+  ['congelateur-cave', 'Congélateur cave', 'negative'],
+  ['congelateur-haut', 'Congélateur haut', 'negative'],
+].map(([id, name, kind]) =>
+  kind === 'positive'
+    ? { id, name, kind, min: 0, max: 4, active: true }
+    : { id, name, kind: 'negative', max: -18, active: true },
+);
+export type TemperatureReading = { equipmentId: string; value: number };
+export type TemperatureValues = { readings: TemperatureReading[]; note: string };
+export type TemperatureLog = TemperatureValues & {
+  id: string;
+  /** Paris calendar day. */
+  date: string;
+  at: string;
+  actor: string;
+  employeeId?: string;
+  source: 'terminal' | 'manager';
+  corrections?: { at: string; actor: string; reason: string; before: TemperatureValues }[];
+};
+/** When the tablet takes a picture: at every event, now and then, or never. */
+export const PHOTO_MODES = ['always', 'random', 'off'] as const;
+export type PhotoMode = (typeof PHOTO_MODES)[number];
 export type State = {
   entries: Entry[];
   employees: Employee[];
@@ -203,6 +251,9 @@ export type State = {
   stock: StockItem[];
   stockMoves: StockMove[];
   orders: PurchaseOrder[];
+  temperatures: TemperatureLog[];
+  equipment: Equipment[];
+  clockPhoto: PhotoMode;
   goal: number;
   requestIds: string[];
 };
@@ -225,7 +276,19 @@ export type Action =
       event: ClockEvent;
       terminalId: string;
       requestId: string;
+      photoId?: string;
+      photoMissing?: boolean;
     }
+  | { type: 'clock.photo'; mode: PhotoMode }
+  /** `date` lets the manager enter a day that was noted on paper. */
+  | ({ type: 'temperature.add'; date?: string } & TemperatureValues)
+  /** Server only: signed by the employee identified on the tablet. */
+  | ({ type: 'temperature.terminal'; employeeId: string } & TemperatureValues)
+  | ({ type: 'temperature.correct'; id: string; reason: string } & TemperatureValues)
+  | { type: 'equipment.save'; id?: string; equipment: EquipmentInput }
+  | { type: 'equipment.archive'; id: string }
+  /** Server only: the picture itself is stored by the same transaction. */
+  | { type: 'stock.photo'; itemId: string; photoId: string | null }
   | {
       type: 'shift.correct';
       id: string;
@@ -282,7 +345,12 @@ export type Action =
       orderId?: string;
     };
 /** Actions built by the server; /api/state refuses them from any client. */
-export const SERVER_ONLY_ACTIONS: readonly Action['type'][] = ['employee.pin.assign', 'clock.terminal'];
+export const SERVER_ONLY_ACTIONS: readonly Action['type'][] = [
+  'employee.pin.assign',
+  'clock.terminal',
+  'temperature.terminal',
+  'stock.photo',
+];
 export const money = (cents: number, decimals = true) =>
   new Intl.NumberFormat('fr-FR', {
     style: 'currency',

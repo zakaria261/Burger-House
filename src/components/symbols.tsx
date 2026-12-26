@@ -4,7 +4,7 @@ export type SymbolName =
   | 'activity'
   | 'team'
   | 'inventory'
-  | 'notes'
+  | 'temperatures'
   | 'settings'
   | 'bell'
   | 'moon'
@@ -102,15 +102,19 @@ export function Symbol({
           />
         </svg>
       );
-    case 'notes':
+    case 'temperatures':
       return (
         <svg {...common}>
-          <rect x="4" y="3" width="16" height="19" rx="3" fill={filled ? 'currentColor' : 'none'} />
           <path
-            d="M4.5 8h15M8 12.5h8M8 16.5h5"
-            stroke={filled ? 'var(--symbol-cutout, var(--surface))' : 'currentColor'}
-            strokeWidth="1.5"
+            d="M9 13.6V5a3 3 0 0 1 6 0v8.6a5 5 0 1 1-6 0Z"
+            fill={filled ? 'currentColor' : 'none'}
           />
+          <path
+            d="M12 8v8.5"
+            stroke={filled ? 'var(--symbol-cutout, var(--surface))' : 'currentColor'}
+            strokeWidth="1.8"
+          />
+          <path d="M18.5 5h2.5M18.5 9H21" strokeWidth="1.5" />
         </svg>
       );
     case 'settings':

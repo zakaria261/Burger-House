@@ -43,7 +43,7 @@ test(
           items: [],
         },
       });
-      assert.equal(await store.update('live', 0, next), true);
+      assert.equal(await store.update('live', 0, next, empty), true);
       await pool.end();
       pool = new Pool({
         connectionString: process.env.DIRECT_DATABASE_URL,
@@ -66,7 +66,7 @@ test(
         body: '',
         category: 'Service',
       });
-      const results = await Promise.all([store.update('live', 1, a), store.update('live', 1, b)]);
+      const results = await Promise.all([store.update('live', 1, a, saved!.state), store.update('live', 1, b, saved!.state)]);
       assert.deepEqual(results.sort(), [false, true]);
       assert.equal((await store.read('live'))?.state.notes.length, 1);
       for (let i = 0; i < 5; i++) await store.fail!('employee-test');
@@ -124,7 +124,7 @@ test(
           id: added.employees[0].id,
           pinIndex: await pinIndex('482917'),
         });
-        await store.update('live', current.revision, staff);
+        await store.update('live', current.revision, staff, current.state);
         const clock = {
           type: 'clock' as const,
           employeeId: staff.employees[0].id,
@@ -132,8 +132,8 @@ test(
           event: 'in' as const,
         };
         const clocked = await applyAction(staff, clock);
-        assert.equal(await store.update('live', current.revision + 1, clocked, clock), true);
-        assert.equal(await store.update('live', current.revision + 1, clocked, clock), false);
+        assert.equal(await store.update('live', current.revision + 1, clocked, staff, clock), true);
+        assert.equal(await store.update('live', current.revision + 1, clocked, staff, clock), false);
         assert.equal((await pool.query('SELECT count(*) FROM push_deliveries')).rows[0].count, '2');
         const sent: string[] = [];
         await dispatchPush(pool, async (_sub, payload) => {
@@ -159,7 +159,7 @@ test(
         // Transient network failures are retained; the lease prevents a second immediate send.
         const out = { ...clock, event: 'out' as const };
         const finished = await applyAction(clocked, out);
-        await store.update('live', current.revision + 2, finished, out);
+        await store.update('live', current.revision + 2, finished, clocked, out);
         await dispatchPush(pool, async () => {
           throw new Error('network test');
         });

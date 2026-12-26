@@ -480,9 +480,9 @@ export function ClockForm({
           aria-label="Code personnel"
           inputMode="numeric"
           autoComplete="off"
-          pattern="[0-9]{4,8}"
+          pattern="[0-9]{4}"
           minLength={4}
-          maxLength={8}
+          maxLength={4}
           value={pin}
           onChange={(e) => setPin(e.target.value)}
           placeholder="••••"
@@ -500,51 +500,6 @@ export function ClockForm({
     </form>
   );
 }
-export function NoteForm({ submit, busy, error }: Props) {
-  return (
-    <form
-      className="form"
-      onSubmit={(e) => {
-        e.preventDefault();
-        const f = new FormData(e.currentTarget);
-        void submit({
-          type: 'note.add',
-          title: String(f.get('title')),
-          body: String(f.get('body')),
-          category: f.get('category') as Note['category'],
-        });
-      }}
-    >
-      <label>
-        Titre
-        <input name="title" placeholder="Une chose à ne pas oublier…" maxLength={120} required />
-      </label>
-      <label>
-        Catégorie
-        <select name="category">
-          {['Service', 'À commander', 'Équipe'].map((c) => (
-            <option key={c}>{c}</option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Votre note
-        <textarea
-          name="body"
-          rows={5}
-          placeholder="Les détails qui font la différence pour le prochain service."
-          maxLength={3000}
-        />
-      </label>
-      <ErrorMessage message={error} />
-      <button className="button button-primary full" disabled={busy}>
-        {busy ? 'Enregistrement…' : 'Ajouter au cahier'}
-        <Plus size={18} />
-      </button>
-    </form>
-  );
-}
-
 export function ShiftForm({
   employees,
   shift,

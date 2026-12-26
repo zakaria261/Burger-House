@@ -39,6 +39,11 @@ export function Modal({
   const drag = useRef<{ y: number; at: number } | null>(null);
   const [offset, setOffset] = useState(0);
   const [interacted, setInteracted] = useState(false);
+  // The window is set up once: a data refresh behind it must never move the cursor.
+  const dismiss = useRef(onClose);
+  useEffect(() => {
+    dismiss.current = onClose;
+  }, [onClose]);
   useEffect(() => {
     const before = document.activeElement as HTMLElement;
     const overflow = document.body.style.overflow;
@@ -52,7 +57,7 @@ export function Modal({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        onClose();
+        dismiss.current();
       }
       if (e.key === 'Tab') {
         const els = Array.from(
@@ -78,7 +83,7 @@ export function Modal({
       document.removeEventListener('keydown', onKey);
       before?.focus({ preventScroll: true });
     };
-  }, [onClose]);
+  }, []);
   function release() {
     if (!drag.current) return;
     const velocity = offset / Math.max(1, performance.now() - drag.current.at);
