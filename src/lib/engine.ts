@@ -379,18 +379,62 @@ export async function applyAction(
     }
     case 'employee.archive': {
       const e = s.employees.find((e) => e.id === action.id);
-      check(e, 'Salarié introuvable.');
-      check(
-        !s.shifts.some((x) => x.employeeId === action.id && !x.endedAt),
-        'Terminez le service avant d’archiver ce salarié.',
-      );
+      check(e?.active, 'Salarié introuvable.');
+      const shift = s.shifts.find((x) => x.employeeId === action.id && !x.endedAt);
+      if (shift) {
+        // A forgotten shift must not block a departure, but its end is never made up: it is the
+        // start of the pause, the last recorded moment, or the time given by the manager.
+        const endedAt = shift.pauseStartedAt ?? action.endedAt;
+        check(endedAt, 'Indiquez l’heure de fin de son service en cours.');
+        const end = Date.parse(endedAt!);
+        check(
+          Number.isFinite(end) &&
+            new Date(end).toISOString() === endedAt &&
+            end <= now.getTime() &&
+            end - Date.parse(shift.startedAt) >= shift.pauseMs &&
+            end >= Date.parse(shift.startedAt),
+          'L’heure de fin doit être après l’arrivée et les pauses, et dans le passé.',
+        );
+        const before: ShiftTimes = {
+          startedAt: shift.startedAt,
+          endedAt: undefined,
+          pauseStartedAt: shift.pauseStartedAt,
+          pauseMs: shift.pauseMs,
+        };
+        const after: ShiftTimes = { ...before, endedAt, pauseStartedAt: undefined };
+        Object.assign(shift, after);
+        shift.corrections = [
+          ...(shift.corrections ?? []),
+          {
+            at,
+            actor,
+            reason: before.pauseStartedAt
+              ? 'Départ de l’équipe : service terminé au début de la pause.'
+              : 'Départ de l’équipe : heure de fin indiquée par le responsable.',
+            before,
+            after,
+          },
+        ];
+      }
       e!.active = false;
       // Leaving the team revokes the personal code at once.
       delete e!.pinIndex;
       delete e!.pinHash;
       delete e!.pinSetAt;
       delete e!.pinDigits;
-      message = `Salarié archivé : ${e!.name} · code de pointage révoqué`;
+      message = `Salarié retiré de l’équipe : ${e!.name} · heures conservées, code de pointage révoqué`;
+      break;
+    }
+    case 'employee.delete': {
+      const e = s.employees.find((e) => e.id === action.id);
+      check(e, 'Salarié introuvable.');
+      const plain = (v: unknown) => String(v ?? '').trim().replace(/\s+/g, ' ').toLocaleLowerCase('fr');
+      check(plain(action.confirmation) === plain(e!.name), 'Le nom saisi ne correspond pas.');
+      const shifts = s.shifts.filter((x) => x.employeeId === action.id).length;
+      s.employees = s.employees.filter((x) => x.id !== action.id);
+      s.shifts = s.shifts.filter((x) => x.employeeId !== action.id);
+      // Temperature readings are sanitary records: they stay, signed with the name.
+      message = `Salarié effacé définitivement par ${actor} : ${e!.name} · ${shifts} pointage${shifts > 1 ? 's' : ''} supprimé${shifts > 1 ? 's' : ''}`;
       break;
     }
     case 'employee.pin.assign': {

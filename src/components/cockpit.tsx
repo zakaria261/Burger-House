@@ -67,7 +67,7 @@ import { ClockPhotos } from './clock-photos';
 import { revenueStatement, statementCsv } from '@/lib/revenue';
 import { AppleMark, Symbol } from './symbols';
 import NotificationSettings from './notification-settings';
-import { accessStatus, EmployeeAccess, lastClock, TeamSecurity } from './team-security';
+import { accessStatus, EmployeeAccess, lastClock, RemoveEmployee, TeamSecurity } from './team-security';
 import { detectAnomalies } from '@/lib/anomalies';
 import RevenueChart from './revenue-chart';
 import { haptic, useAppearance, useNativeViewport } from '@/lib/native';
@@ -83,7 +83,7 @@ type Dialog =
   | { type: 'install' }
   | { type: 'audit' }
   | { type: 'export' }
-  | { type: 'archive'; id: string }
+  | { type: 'remove'; id: string }
   | { type: 'access'; id: string; welcome?: boolean };
 /** Delay before a clock-in or a reading made on the tablet appears here. */
 const SYNC_MS = 5000;
@@ -121,7 +121,15 @@ const TITLES: Record<Tab, [string, string]> = {
 const incomeTitle = (e: Entry) =>
   e.type === 'income' && e.title === e.category ? `Encaissement ${e.category}` : e.title;
 /** On iPhone, the share sheet saves or sends the file; elsewhere it is downloaded. */
-function download(name: string, content: string, type = 'text/csv;charset=utf-8') {
+function download(name: string, content: string | Blob, type = 'text/csv;charset=utf-8') {
+  const save = () => {
+    const url = URL.createObjectURL(new Blob([content], { type }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
   try {
     const file = new File([content], name, { type });
     if (
@@ -129,16 +137,14 @@ function download(name: string, content: string, type = 'text/csv;charset=utf-8'
       typeof navigator.canShare === 'function' &&
       navigator.canShare({ files: [file] })
     ) {
-      navigator.share({ files: [file], title: name }).catch(() => {});
+      navigator.share({ files: [file], title: name }).catch((e) => {
+        // Closing the share sheet is a choice; any other refusal falls back to a plain download.
+        if (e?.name !== 'AbortError') save();
+      });
       return;
     }
   } catch {}
-  const url = URL.createObjectURL(new Blob([content], { type }));
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = name;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  save();
 }
 const frenchDate = (
   value: string,
@@ -399,6 +405,7 @@ export default function Cockpit({ onRoleChange }: { onRoleChange?: () => void } 
             'stock.items.import': 'Articles ajoutés à l’inventaire.',
             'stock.move': 'Mouvement enregistré.',
             'employee.pin.revoke': 'Code révoqué. Il ne fonctionne plus.',
+            'employee.archive': 'Retiré de l’équipe. Ses heures sont conservées.',
             'employee.clock.access': 'Accès au pointage mis à jour.',
           } as Partial<Record<Action['type'], string>>
         )[action.type] ?? 'C’est enregistré.',
@@ -1529,6 +1536,33 @@ export default function Cockpit({ onRoleChange }: { onRoleChange?: () => void } 
                           <div className="inline-empty">Aucun pointage sur cette période.</div>
                         )}
                       </section>
+                      {state.employees.some((e) => !e.active) && (
+                        <details className="panel former-staff">
+                          <summary>
+                            Anciens salariés ({state.employees.filter((e) => !e.active).length})
+                          </summary>
+                          <ul>
+                            {state.employees
+                              .filter((e) => !e.active)
+                              .map((e) => (
+                                <li key={e.id}>
+                                  <Avatar name={e.name} color={e.color} />
+                                  <div>
+                                    <strong>{e.name}</strong>
+                                    <small>{e.role} · heures conservées</small>
+                                  </div>
+                                  <button
+                                    className="text-button"
+                                    disabled={unavailable}
+                                    onClick={() => open({ type: 'remove', id: e.id })}
+                                  >
+                                    Tout effacer
+                                  </button>
+                                </li>
+                              ))}
+                          </ul>
+                        </details>
+                      )}
                       <ClockPhotos
                         state={state}
                         now={now}
@@ -2094,8 +2128,7 @@ export default function Cockpit({ onRoleChange }: { onRoleChange?: () => void } 
                 welcome={dialog.welcome}
                 onSnapshot={applySnapshot}
                 mutate={mutate}
-                onArchive={() => open({ type: 'archive', id: e.id })}
-                archivable={!active.some((s) => s.employeeId === e.id)}
+                onRemove={() => open({ type: 'remove', id: e.id })}
                 busy={busy}
                 error={error}
                 unavailable={unavailable}
@@ -2103,29 +2136,29 @@ export default function Cockpit({ onRoleChange }: { onRoleChange?: () => void } 
             </Modal>
           ) : null;
         })()}
-      {dialog?.type === 'archive' && (
-        <Modal
-          title="Archiver ce salarié ?"
-          subtitle="Son historique de pointage sera conservé."
-          onClose={close}
-          closing={sheetClosing}
-        >
-          <div className="confirm-content">
-            <p>
-              Le salarié ne pourra plus commencer de service. Ses heures restent disponibles dans
-              les exports et l’historique.
-            </p>
-            {error && <p className="form-error">{error}</p>}
-            <button
-              className="button button-dark full"
-              disabled={busy}
-              onClick={() => void mutate({ type: 'employee.archive', id: dialog.id })}
-            >
-              {busy ? 'Archivage…' : 'Confirmer l’archivage'}
-            </button>
-          </div>
-        </Modal>
-      )}
+      {dialog?.type === 'remove' &&
+        state &&
+        (() => {
+          const e = state.employees.find((e) => e.id === dialog.id);
+          return e ? (
+            <Modal title={`Supprimer ${e.name} ?`} onClose={close} closing={sheetClosing}>
+              <RemoveEmployee
+                key={e.id}
+                employee={e}
+                shifts={state.shifts.filter((s) => s.employeeId === e.id)}
+                mutate={mutate}
+                onSnapshot={applySnapshot}
+                onErased={() => {
+                  close();
+                  setToast('Le salarié et ses pointages ont été effacés.');
+                }}
+                busy={busy}
+                error={error}
+                unavailable={unavailable}
+              />
+            </Modal>
+          ) : null;
+        })()}
     </div>
   );
 }

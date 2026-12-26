@@ -371,9 +371,38 @@ test(
         0,
       );
 
-      // 16. Every clock event and refusal is journaled.
+      // 16. Erasing an employee: manager only, with the name, and nothing of theirs is left.
+      const photosOf = async (id: string) =>
+        (await db.query("SELECT 1 FROM photos WHERE kind='clock' AND employee_id=$1", [id])).rowCount;
+      const kept = (await live()).state.shifts.filter((x) => x.employeeId !== sarah.id).length;
+      for (const id of [sarah.id, karim.id])
+        await db.query(
+          "INSERT INTO photos(id,kind,mime,bytes,employee_id) VALUES ($1,'clock','image/jpeg',$2,$3)",
+          [crypto.randomUUID(), Buffer.alloc(10), id],
+        );
+      const karimPhotos = await photosOf(karim.id);
+      const erase = (token: string, confirmation: string) =>
+        call(teamHandler, token, 'employee-delete', 'POST', { employeeId: sarah.id, confirmation });
+      const third = await createDevice(db, { id: 's', email: 'equipe@example.com' }, 'staff');
+      assert.equal((await erase(third.token, 'Sarah Martin')).status, 403);
+      assert.equal((await erase(admin.token, 'Karim Benali')).status, 400);
+      assert.ok((await live()).state.employees.some((e) => e.id === sarah.id));
+      assert.equal((await erase(admin.token, 'Sarah Martin')).status, 200);
+      const after = (await live()).state;
+      assert.equal(after.employees.some((e) => e.id === sarah.id), false);
+      assert.equal(after.shifts.some((x) => x.employeeId === sarah.id), false);
+      assert.equal(after.shifts.length, kept);
+      assert.equal(await photosOf(sarah.id), 0);
+      assert.equal(await photosOf(karim.id), karimPhotos);
+      assert.equal(
+        (await db.query('SELECT 1 FROM staff_sessions WHERE employee_id=$1 AND closed_at IS NULL', [sarah.id])).rowCount,
+        0,
+      );
+      assert.equal((await erase(admin.token, 'Sarah Martin')).status, 404);
+
+      // 17. Every clock event and refusal is journaled.
       const outcomes = (await db.query('SELECT DISTINCT outcome FROM clock_journal')).rows.map((x) => x.outcome);
-      for (const o of ['ok', 'ok_no_photo', 'refused', 'pin_invalid', 'terminal_connected', 'terminal_revoked'])
+      for (const o of ['ok', 'ok_no_photo', 'refused', 'pin_invalid', 'terminal_connected', 'terminal_revoked', 'employee_deleted'])
         assert.ok(outcomes.includes(o), o);
     } finally {
       for (const key of envKeys) {

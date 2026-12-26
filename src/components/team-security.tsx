@@ -2,7 +2,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  Archive,
   Ban,
   CircleCheck,
   Copy,
@@ -12,8 +11,10 @@ import {
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
+  Trash2,
 } from 'lucide-react';
-import type { Action, Employee, Snapshot, State } from '@/lib/model';
+import type { Action, Employee, Shift, Snapshot, State } from '@/lib/model';
+import { parisCandidates, parisInput } from '@/lib/paris-time';
 import { detectAnomalies, type Anomaly } from '@/lib/anomalies';
 import { haptic } from '@/lib/native';
 
@@ -72,14 +73,13 @@ export function lastClock(state: State, employeeId: string) {
   return last;
 }
 
-/** Sheet content: generate / revoke the personal code, toggle clock-in, archive. */
+/** Sheet content: generate / revoke the personal code, toggle clock-in, remove. */
 export function EmployeeAccess({
   employee,
   welcome,
   onSnapshot,
   mutate,
-  onArchive,
-  archivable,
+  onRemove,
   busy,
   error,
   unavailable,
@@ -88,8 +88,7 @@ export function EmployeeAccess({
   welcome?: boolean;
   onSnapshot: (data: Snapshot) => void;
   mutate: (action: Action, closeAfter?: boolean) => Promise<boolean>;
-  onArchive: () => void;
-  archivable: boolean;
+  onRemove: () => void;
   busy: boolean;
   error: string;
   unavailable: boolean;
@@ -222,14 +221,154 @@ export function EmployeeAccess({
       </label>
       {(localError || error) && <p className="form-error">{localError || error}</p>}
       <button
-        className="text-button access-link access-archive"
-        disabled={!archivable || unavailable}
-        onClick={onArchive}
+        className="text-button access-link access-remove"
+        disabled={busy || unavailable}
+        onClick={onRemove}
       >
-        <Archive size={15} />
-        {archivable ? 'Archiver ce salarié' : 'Terminez son service pour pouvoir l’archiver'}
+        <Trash2 size={15} /> Supprimer ce salarié
       </button>
     </div>
+  );
+}
+
+/** Two ways to remove someone: keep the hours (a real departure) or erase everything (a test). */
+export function RemoveEmployee({
+  employee,
+  shifts,
+  mutate,
+  onSnapshot,
+  onErased,
+  busy,
+  error,
+  unavailable,
+}: {
+  employee: Employee;
+  shifts: Shift[];
+  mutate: (action: Action) => Promise<boolean>;
+  onSnapshot: (data: Snapshot) => void;
+  onErased: () => void;
+  busy: boolean;
+  error: string;
+  unavailable: boolean;
+}) {
+  const [erase, setErase] = useState(!employee.active);
+  const [name, setName] = useState('');
+  const [end, setEnd] = useState('');
+  const [working, setWorking] = useState(false);
+  const [localError, setLocalError] = useState('');
+  const open = shifts.find((s) => !s.endedAt);
+  const needsEnd = !erase && !!open && !open.pauseStartedAt;
+  const same = (v: string) => v.trim().replace(/\s+/g, ' ').toLocaleLowerCase('fr');
+  const waiting = busy || working;
+
+  async function submit() {
+    setLocalError('');
+    if (!erase) {
+      const endedAt = needsEnd ? parisCandidates(end).at(-1) : undefined;
+      if (needsEnd && !endedAt) return setLocalError('Indiquez l’heure de fin de son service.');
+      await mutate({ type: 'employee.archive', id: employee.id, ...(endedAt ? { endedAt } : {}) });
+      return;
+    }
+    setWorking(true);
+    try {
+      const data = await teamFetch<Snapshot>('/api/team/employee-delete', {
+        employeeId: employee.id,
+        confirmation: name,
+      });
+      onSnapshot({ state: data.state, revision: data.revision });
+      haptic('success');
+      onErased();
+    } catch (e) {
+      haptic('error');
+      setLocalError(e instanceof Error ? e.message : 'Suppression impossible.');
+      setWorking(false);
+    }
+  }
+
+  return (
+    <form
+      className="access-sheet"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void submit();
+      }}
+    >
+      {employee.active && (
+        <fieldset className="remove-choices">
+          <legend>Que faire de ses heures ?</legend>
+          <label>
+            <input type="radio" name="mode" checked={!erase} onChange={() => setErase(false)} />
+            <span>
+              <strong>Retirer de l’équipe et garder ses heures</strong>
+              <small>
+                Pour un vrai salarié qui part. Son code ne marche plus, ses heures restent dans
+                l’historique et les exports.
+              </small>
+            </span>
+          </label>
+          <label className="choice-erase">
+            <input type="radio" name="mode" checked={erase} onChange={() => setErase(true)} />
+            <span>
+              <strong>Tout effacer</strong>
+              <small>Pour un test ou une erreur. Sa fiche, ses heures et ses photos disparaissent.</small>
+            </span>
+          </label>
+        </fieldset>
+      )}
+      {!erase && open?.pauseStartedAt && (
+        <p className="remove-note">
+          Son service ouvert depuis le {dateTime(open.startedAt)} sera terminé au début de sa pause,
+          le {dateTime(open.pauseStartedAt)}. Vous pourrez corriger l’horaire dans l’historique.
+        </p>
+      )}
+      {needsEnd && (
+        <label className="remove-field">
+          Son service est ouvert depuis le {dateTime(open!.startedAt)}. À quelle heure s’est-il
+          terminé ?
+          <input
+            type="datetime-local"
+            min={parisInput(open!.startedAt)}
+            max={parisInput(new Date())}
+            value={end}
+            onChange={(e) => setEnd(e.target.value)}
+            required
+          />
+        </label>
+      )}
+      {erase && (
+        <>
+          <div className="info-box remove-warning">
+            <AlertTriangle size={18} />
+            <p>
+              {shifts.length
+                ? `${shifts.length} pointage${shifts.length > 1 ? 's' : ''} et les photos associées seront perdus, sans retour possible. `
+                : 'Cette suppression est sans retour possible. '}
+              Les heures d’un vrai salarié doivent être conservées (en général 3 ans).
+            </p>
+          </div>
+          <label className="remove-field">
+            <span>
+              Pour confirmer, écrivez <strong>{employee.name}</strong>
+            </span>
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              autoComplete="off"
+              autoCapitalize="words"
+              maxLength={120}
+              required
+            />
+          </label>
+        </>
+      )}
+      {(localError || error) && <p className="form-error">{localError || error}</p>}
+      <button
+        className={`button full ${erase ? 'button-danger' : 'button-dark'}`}
+        disabled={waiting || unavailable || (erase && same(name) !== same(employee.name))}
+      >
+        {waiting ? 'Suppression…' : erase ? 'Effacer définitivement' : 'Retirer de l’équipe'}
+      </button>
+    </form>
   );
 }
 
@@ -275,6 +414,7 @@ const OUTCOMES: Record<string, [string, 'ok' | 'warn' | 'bad' | 'info']> = {
   terminal_revoked: ['Terminal révoqué', 'warn'],
   pairing_failed: ['Code d’appairage incorrect', 'warn'],
   pin_reset: ['Nouveau code généré', 'info'],
+  employee_deleted: ['Salarié effacé définitivement', 'warn'],
 };
 const EVENTS: Record<string, string> = { in: 'arrivée', pause: 'pause', resume: 'reprise', out: 'départ' };
 /** Terminals, anomalies and the clock journal, in the Team tab. */
@@ -513,7 +653,7 @@ export function TeamSecurity({
                       </strong>
                       <small>
                         {[
-                          j.employeeId ? (names.get(j.employeeId) ?? 'Salarié archivé') : null,
+                          j.employeeId ? (names.get(j.employeeId) ?? 'Salarié supprimé') : null,
                           j.terminal,
                           j.source === 'admin' && j.actor ? 'responsable' : null,
                         ]

@@ -99,7 +99,7 @@ Fonctionnement, garanties, limites, procédures d’incident et information des 
 
 ## Températures
 
-L’onglet **Températures** remplace la feuille Excel : une ligne par jour, les machines positives puis négatives, les observations et les initiales. L’équipe saisit les relevés sur la tablette après avoir pointé ; le responsable peut en ajouter, saisir un jour noté sur papier, corriger avec un motif, régler les machines et leurs plages, exporter en CSV et imprimer sur une page A4. Une valeur hors plage exige une observation. Les plages par défaut (0 à 4 °C, −18 °C maximum) sont à vérifier selon le plan de maîtrise sanitaire du restaurant.
+L’onglet **Températures** remplace la feuille Excel : une ligne par jour, les machines positives puis négatives, les observations et les initiales. L’équipe saisit les relevés sur la tablette après avoir pointé ; le responsable peut en ajouter, saisir un jour noté sur papier, corriger avec un motif, régler les machines et leurs plages, exporter en PDF (feuille du mois, synthèse par machine, écarts, visa du responsable) ou en CSV, et imprimer sur une page A4. Une valeur hors plage exige une observation. Les plages par défaut (0 à 4 °C, −18 °C maximum) sont à vérifier selon le plan de maîtrise sanitaire du restaurant.
 
 Les anciennes notes de service ne sont plus affichées, mais restent dans la base et la sauvegarde JSON.
 

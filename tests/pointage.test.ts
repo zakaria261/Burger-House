@@ -198,3 +198,51 @@ test('un salarié qui vient de pointer n’est pas signalé si l’horloge du t�
   assert.equal(detectAnomalies({ shifts: [shift(20)] }, now).length, 0);
   assert.equal(detectAnomalies({ shifts: [shift(3600)] }, now)[0].kind, 'inconsistent');
 });
+
+test('retirer un salarié garde ses heures, même avec un service resté ouvert', async () => {
+  const s = await team();
+  const [a, b] = s.employees;
+  const start = '2026-11-04T10:00:00.000Z';
+  const pause = '2026-11-04T14:30:00.000Z';
+  const now = new Date('2026-12-26T12:00:00.000Z');
+  s.shifts = [
+    { id: 'p', employeeId: a.id, startedAt: start, pauseStartedAt: pause, pauseMs: 60000 },
+    { id: 'w', employeeId: b.id, startedAt: start, pauseMs: 60000 },
+  ];
+  // Paused: the shift ends at the last recorded moment, whatever the request says.
+  let next = await applyAction(s, { type: 'employee.archive', id: a.id, endedAt: now.toISOString() }, now);
+  const closed = next.shifts.find((x) => x.id === 'p')!;
+  assert.equal(closed.endedAt, pause);
+  assert.equal(closed.pauseStartedAt, undefined);
+  assert.equal(closed.pauseMs, 60000);
+  assert.equal(closed.corrections!.length, 1);
+  assert.equal(closed.corrections![0].before!.pauseStartedAt, pause);
+  assert.equal(next.employees[0].active, false);
+  // Working: the end time has to be given, and to make sense.
+  await assert.rejects(applyAction(s, { type: 'employee.archive', id: b.id }, now), /heure de fin/);
+  for (const endedAt of ['2026-11-04T09:00:00.000Z', '2026-11-04T10:00:30.000Z', '2027-01-01T00:00:00.000Z', 'hier'])
+    await assert.rejects(applyAction(s, { type: 'employee.archive', id: b.id, endedAt }, now), /heure de fin/);
+  next = await applyAction(s, { type: 'employee.archive', id: b.id, endedAt: pause }, now);
+  assert.equal(next.shifts.find((x) => x.id === 'w')!.endedAt, pause);
+});
+
+test('tout effacer exige le nom, ne touche pas les autres et garde les températures', async () => {
+  const s = await team();
+  const [a, b] = s.employees;
+  s.shifts = [
+    { id: '1', employeeId: a.id, startedAt: '2026-11-04T10:00:00.000Z', pauseMs: 0 },
+    { id: '2', employeeId: b.id, startedAt: '2026-11-04T10:00:00.000Z', pauseMs: 0 },
+  ];
+  s.temperatures = [
+    { id: 't', date: '2026-11-04', at: '2026-11-04T10:00:00.000Z', actor: a.name, employeeId: a.id, source: 'terminal', readings: [], note: '' },
+  ];
+  await assert.rejects(
+    applyAction(s, { type: 'employee.delete', id: a.id, confirmation: 'Karim Benali' }),
+    /ne correspond pas/,
+  );
+  const next = await applyAction(s, { type: 'employee.delete', id: a.id, confirmation: ' sarah  martin ' });
+  assert.deepEqual(next.employees.map((e) => e.id), [b.id]);
+  assert.deepEqual(next.shifts.map((x) => x.id), ['2']);
+  assert.equal(next.temperatures[0].actor, 'Sarah Martin');
+  assert.match(next.audit[0].text, /effacé définitivement.*1 pointage supprimé/);
+});
