@@ -24,17 +24,20 @@ async function lastRevocation(db: Pool, email: string): Promise<Date | null> {
 /**
  * Identifies the device and its role. The role is fixed when the device signs in and is checked
  * again on every request against ADMIN_EMAILS / STAFF_EMAILS, so removing an address revokes it.
+ * `create: false` only recognises a known device: requests sent together at startup must not
+ * register the same tablet twice, so /api/me alone does it.
  */
 export async function authenticate(
   request: Request,
   db: Pool = databasePool(),
+  { create = true }: { create?: boolean } = {},
 ): Promise<Authenticated | null> {
   let token = cookieToken(request);
   let device = await readDevice(db, token);
   // An address moved from one list to the other must be able to sign in again on this device.
   if (device && roleForEmail(device.user.email) !== device.role) device = null;
   if (!device) {
-    if (!process.env.NEON_AUTH_BASE_URL) return null;
+    if (!create || !process.env.NEON_AUTH_BASE_URL) return null;
     const { data: session } = await authServer().getSession();
     if (!session?.user || !session.user.emailVerified) return null;
     const role = roleForEmail(session.user.email);

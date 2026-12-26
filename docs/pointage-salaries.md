@@ -43,6 +43,9 @@ La connexion au compte Pointage **est** l'autorisation. Il n'y a plus de code d'
 
 - **Déconnexion par le responsable** : immédiate, sessions ouvertes comprises. Il faut un nouveau code e-mail pour revenir.
 - **Effacement des données du navigateur** : reconnectez la tablette de la même façon.
+- **iPad** : Safari et l'icône de l'écran d'accueil ont chacun leur connexion. Ajoutez d'abord l'application à l'écran d'accueil, puis connectez-vous depuis l'icône, et utilisez toujours celle-ci.
+- **Déconnexion** : seul le responsable peut déconnecter la tablette, depuis Équipe. Le menu de la tablette ne le propose plus, pour qu'un salarié ne la coupe pas par erreur.
+- **Anciennes connexions** : les appareils jamais utilisés, inutilisés depuis 30 jours ou déconnectés sont rangés à part dans la liste. Ceux qui ne sont pas déconnectés restent autorisés tant que vous ne les déconnectez pas.
 
 > ⚠️ Toute personne qui lit la boîte e-mail du compte Pointage peut connecter un appareil. Réservez cette boîte au responsable, avec un mot de passe solide.
 

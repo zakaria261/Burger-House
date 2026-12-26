@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
-import { ArrowRight, ArrowLeft, Mail, ShieldCheck } from 'lucide-react';
+import { ArrowRight, ArrowLeft, Mail, ShieldCheck, Smartphone } from 'lucide-react';
 import { authClient } from '@/lib/auth/client';
 export default function SignIn({ onAuthenticated }: { onAuthenticated: () => void }) {
   const [email, setEmail] = useState('');
@@ -9,7 +9,19 @@ export default function SignIn({ onAuthenticated }: { onAuthenticated: () => voi
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [seconds, setSeconds] = useState(0);
+  const [installFirst, setInstallFirst] = useState(false);
   const lock = useRef(false);
+  useEffect(() => {
+    // On iPhone and iPad, Safari and the home-screen icon do not share their sign-in.
+    const apple =
+      /iPhone|iPad/.test(navigator.userAgent) ||
+      (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+    setInstallFirst(
+      apple &&
+        !matchMedia('(display-mode: standalone)').matches &&
+        !(navigator as Navigator & { standalone?: boolean }).standalone,
+    );
+  }, []);
   useEffect(() => {
     if (!seconds) return;
     const timer = setTimeout(() => setSeconds((s) => Math.max(0, s - 1)), 1000);
@@ -79,6 +91,16 @@ export default function SignIn({ onAuthenticated }: { onAuthenticated: () => voi
             </>
           )}
         </p>
+        {installFirst && phase === 'email' && (
+          <div className="info-box auth-install">
+            <Smartphone size={18} />
+            <p>
+              <strong>Pour ne vous connecter qu’une fois :</strong> touchez Partager, puis « Sur
+              l’écran d’accueil ». Ouvrez ensuite Burger House depuis son icône et connectez-vous
+              là.
+            </p>
+          </div>
+        )}
         <form
           className="form auth-form"
           onSubmit={(e) => {
