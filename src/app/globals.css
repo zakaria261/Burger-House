@@ -7928,6 +7928,33 @@ html {
   color: var(--k-warn) !important;
   font-size: 14px !important;
 }
+.kiosk-camera-help {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+  background: var(--k-surface-2);
+  color: var(--k-muted) !important;
+  line-height: 1.5;
+}
+.kiosk-camera-help strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--k-ink);
+}
+.kiosk-camera-help b {
+  color: var(--k-ink);
+}
+.kiosk-retry {
+  display: block;
+  min-height: 44px;
+  margin-top: 8px;
+  padding: 0 16px;
+  border-radius: 22px;
+  font-size: 14px;
+  color: var(--k-ink);
+  background: var(--k-surface-2);
+}
 .kiosk-actions {
   display: grid;
   gap: 12px;
@@ -8625,7 +8652,8 @@ button.access-pill {
 .kiosk-idle {
   position: fixed;
   left: 50%;
-  bottom: calc(96px + env(safe-area-inset-bottom));
+  /* Over the clock: never over a button somebody is about to touch. */
+  top: calc(18px + env(safe-area-inset-top));
   z-index: 60;
   transform: translateX(-50%);
   padding: 13px 20px;
@@ -9339,6 +9367,42 @@ button.access-pill {
 .shots-more {
   margin: 0 24px 20px;
 }
+.shots-day {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+  padding: 0 24px 12px;
+  font-size: 15px;
+}
+.shots-day small {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--secondary);
+}
+.shot-sheet .shots-day {
+  padding: 0 0 10px;
+  font-size: 15px;
+  color: inherit;
+}
+.shots-people {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.shots-people button {
+  flex-shrink: 0;
+  min-height: 38px;
+  padding: 0 16px;
+  border-radius: 19px;
+  font-size: 14px;
+  background: var(--surface-secondary);
+}
+.shots-people button[aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
 .shot-sheet {
   display: grid;
   gap: 16px;
@@ -9373,6 +9437,9 @@ button.access-pill {
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 10px;
     padding: 0 18px 18px;
+  }
+  .shots-day {
+    padding: 0 18px 10px;
   }
   .shots-panel .segmented {
     flex: 1 1 100%;

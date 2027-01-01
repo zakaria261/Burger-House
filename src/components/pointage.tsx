@@ -17,7 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { authClient } from '@/lib/auth/client';
-import { duration, type PhotoMode } from '@/lib/model';
+import { CLOCK_PHOTO_DAYS, duration, type PhotoMode } from '@/lib/model';
 import { haptic } from '@/lib/native';
 import { serverNow, sinceLastContact, staffFetch, StaffError } from '@/lib/staff-client';
 import { useCamera } from './camera';
@@ -114,6 +114,9 @@ export default function Pointage({ onSignedOut }: { onSignedOut: () => void }) {
         screen.view === 'home' &&
         !screen.done &&
         screen.person.photoRequired),
+    !!terminal &&
+      terminal.clockPhoto !== 'off' &&
+      (screen.name === 'keypad' || screen.name === 'person'),
   );
 
   /** Back to the keypad: nothing about the previous person is kept on the shared device. */
@@ -471,7 +474,12 @@ export default function Pointage({ onSignedOut }: { onSignedOut: () => void }) {
                       <p>
                         <strong>Regardez la tablette</strong>
                         La photo est prise quand vous appuyez. Seul le responsable la voit, et elle
-                        est effacée après 30 jours.
+                        est effacée après {CLOCK_PHOTO_DAYS} jours.
+                        {camera.status === 'blocked' && (
+                          <button className="kiosk-retry" disabled={busy} onClick={camera.retry}>
+                            Réactiver la caméra
+                          </button>
+                        )}
                       </p>
                     </div>
                   )}
@@ -653,6 +661,26 @@ export default function Pointage({ onSignedOut }: { onSignedOut: () => void }) {
               Cette tablette reste connectée. Seul le responsable peut la déconnecter, depuis son
               application : Équipe, puis Tablettes de pointage.
             </p>
+            {terminal && terminal.clockPhoto !== 'off' && (
+              <div className="kiosk-note kiosk-camera-help">
+                <strong>
+                  <Camera size={16} />
+                  {camera.access === 'always'
+                    ? 'Caméra autorisée en permanence'
+                    : 'La tablette redemande la caméra ?'}
+                </strong>
+                {camera.access === 'always' ? (
+                  <span>Elle ne s’allume que pendant un pointage.</span>
+                ) : (
+                  <span>
+                    Sur iPad, ouvrez <b>Réglages → Apps → Safari → Appareil photo</b> et choisissez{' '}
+                    <b>Autoriser</b>, puis fermez et rouvrez l’app. Sans ce réglage, la question est
+                    posée une fois à chaque ouverture et la caméra reste en veille, sans image, entre
+                    deux pointages.
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}

@@ -298,8 +298,13 @@ test(
       await tablet('identify', { pin: pinSarah.pin });
       assert.equal((await tablet('hours', { session: karimSession })).status, 401);
 
-      // 11. Clock-in photos disappear after 30 days, product pictures stay, hours stay.
-      await db.query("UPDATE photos SET created_at = now() - interval '31 days'");
+      // 11. Clock-in photos disappear after 7 days, product pictures stay, hours stay.
+      await db.query("UPDATE photos SET created_at = now() - interval '6 days'");
+      await purgeClockPhotos(db);
+      assert.ok((await db.query("SELECT 1 FROM photos WHERE kind='clock'")).rowCount);
+      await db.query("UPDATE photos SET created_at = now() - interval '8 days'");
+      const expired = (await db.query("SELECT id FROM photos WHERE kind='clock' LIMIT 1")).rows[0].id;
+      assert.equal((await photo(expired, 'admin')).status, 404);
       await purgeClockPhotos(db);
       assert.deepEqual((await db.query('SELECT kind FROM photos')).rows, [{ kind: 'stock' }]);
       assert.equal((await live()).state.shifts.length, 2);

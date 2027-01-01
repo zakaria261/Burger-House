@@ -2,8 +2,11 @@ import { handleState } from '@/lib/api';
 import { authenticate, forbidden } from '@/lib/auth/principal';
 import { after } from 'next/server';
 import { dispatchPush } from '@/lib/push';
+import { purgeClockPhotos } from '@/lib/photos';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+const PURGE_EVERY_MS = 3600_000;
+let purgedAt = 0;
 async function handle(request: Request) {
   try {
     if (process.env.DATABASE_URL) {
@@ -23,6 +26,16 @@ async function handle(request: Request) {
           await dispatchPush();
         } catch {
           console.error('Push: livraison différée.');
+        }
+        // The tablet already does it at each clock event; this covers the days it is not used.
+        if (Date.now() - purgedAt < PURGE_EVERY_MS) return;
+        purgedAt = Date.now();
+        try {
+          const { databasePool } = await import('@/lib/postgres');
+          await purgeClockPhotos(databasePool());
+        } catch {
+          purgedAt = 0;
+          console.error('Photos: purge différée.');
         }
       });
       if (response.status === 200) {

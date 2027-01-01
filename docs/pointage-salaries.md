@@ -57,10 +57,11 @@ Une tablette connectée est un objet de confiance. Si quelqu'un l'emporte hors d
 
 ### Photo au pointage
 
-- La photo est prise au moment où le salarié appuie sur l'action. La caméra ne fonctionne que pendant la saisie du code et sur cet écran.
+- La photo est prise au moment où le salarié appuie sur l'action. Aucune image n'est produite en dehors de la saisie du code et de cet écran.
+- **Autorisation de la caméra** : sur iPad, **Réglages → Apps → Safari → Appareil photo → Autoriser** évite que la question revienne ; la caméra ne s'allume alors que pendant un pointage. Sans ce réglage, l'iPad pose la question une fois à chaque ouverture de l'app, et la caméra reste ouverte en veille (piste désactivée, images noires) pour ne pas la reposer à chaque salarié. Le voyant vert peut alors rester allumé : informez-en l'équipe.
 - Seul le responsable peut l'ouvrir (**Équipe → Photos de pointage**), et la comparer aux photos précédentes. Il n'y a aucune reconnaissance faciale : c'est l'œil du responsable qui vérifie.
 - Une caméra masquée est refusée. Si elle est en panne, le pointage reste possible et porte la mention « Sans photo », pour ne jamais perdre d'heures travaillées.
-- Les photos sont supprimées après 30 jours, à la première utilisation qui suit ce délai.
+- Les photos sont supprimées après 7 jours, à la première utilisation de la tablette ou de l'app du responsable qui suit ce délai. Passé ce délai, le serveur refuse de les afficher.
 - Réglages : « Toujours », « Au hasard » (environ un passage sur quatre), « Jamais ». Lire le §7 avant de garder « Toujours ».
 
 ## 4. Déroulé d'un pointage
@@ -143,7 +144,7 @@ Ce texte est un point de départ. Faites-le valider par votre conseil (expert-co
 - **Base légale** : obligation légale de l'employeur et exécution du contrat de travail.
 - **Destinataires** : le ou les responsables du restaurant, le service paie ou l'expert-comptable.
 - **Photo : risque à connaître.** En 2020, la CNIL a mis en demeure plusieurs employeurs qui prenaient une photo à **chaque** pointage : elle juge cette collecte excessive au regard du principe de minimisation (art. 5.1.c du RGPD). Voir [sa publication](https://cnil.fr/fr/badgeuses-photo-mise-en-demeure-de-plusieurs-employeurs-pour-collecte-excessive-de-donnees). « Au hasard » réduit la collecte sans garantir la conformité ; « Jamais » supprime ce risque. Prenez conseil avant de garder « Toujours ».
-- **Durée de conservation** : 30 jours pour les photos. Pour les heures, à fixer avec votre conseil. Elle est en général alignée sur la prescription des salaires, soit 3 ans pour les décomptes horaires. Le journal technique peut être conservé moins longtemps.
+- **Durée de conservation** : 7 jours pour les photos. Pour les heures, à fixer avec votre conseil. Elle est en général alignée sur la prescription des salaires, soit 3 ans pour les décomptes horaires. Le journal technique peut être conservé moins longtemps.
 - **Droits** : accès, rectification et limitation auprès du responsable. Les salariés consultent leurs propres heures sur le terminal. Ils peuvent aussi saisir la CNIL.
 - **Information préalable** : les salariés doivent être informés individuellement avant la mise en service, par exemple par une note remise contre signature ou un affichage. Si l'entreprise a un CSE, il doit être informé et consulté (art. L2312-38).
 - **Code personnel** : il est strictement personnel. Pointer pour un collègue fausse le décompte du temps de travail. Le règlement intérieur peut le rappeler.

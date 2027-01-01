@@ -2,8 +2,9 @@ import type { Pool, PoolClient } from 'pg';
 import { randomUUID } from 'node:crypto';
 import { createPostgresStore } from './postgres';
 import { applyAction, ValidationError } from './engine';
+import { CLOCK_PHOTO_DAYS } from './model';
 
-export const CLOCK_PHOTO_DAYS = 30;
+export { CLOCK_PHOTO_DAYS };
 export const MAX_PHOTO_BYTES = 600_000;
 /** Largest accepted JSON body: the picture in base64 plus a few fields. */
 export const MAX_PHOTO_BODY = 850_000;
@@ -39,7 +40,7 @@ export async function insertPhoto(
     [photo.id, photo.kind, photo.bytes, photo.employeeId ?? null, photo.itemId ?? null, photo.actor ?? null],
   );
 }
-/** Clock-in pictures are only useful to check recent events: they never outlive 30 days. */
+/** Clock-in pictures are only useful to check recent events: they never outlive CLOCK_PHOTO_DAYS. */
 export async function purgeClockPhotos(db: Db) {
   await db.query(
     "DELETE FROM photos WHERE kind='clock' AND created_at < now() - ($1::int * interval '1 day')",
@@ -87,8 +88,10 @@ export async function photoHandler(
   if (!principal) return none(401);
   if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) return none(404);
   const r = await db.query(
-    `SELECT kind,mime,bytes FROM photos WHERE id=$1 AND ($2 OR kind='stock')`,
-    [id, principal.role === 'admin'],
+    // An expired clock-in picture stays closed even if the clean-up has not run yet.
+    `SELECT kind,mime,bytes FROM photos WHERE id=$1
+     AND (kind='stock' OR ($2 AND created_at >= now() - ($3::int * interval '1 day')))`,
+    [id, principal.role === 'admin', CLOCK_PHOTO_DAYS],
   );
   const photo = r.rows[0];
   if (!photo) return none(404);

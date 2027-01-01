@@ -62,7 +62,7 @@ export type ClockLog = {
   terminalId?: string;
   requestId?: string;
   actor?: string;
-  /** Picture taken by the tablet at this event (manager only, deleted after 30 days). */
+  /** Picture taken by the tablet at this event (manager only, see CLOCK_PHOTO_DAYS). */
   photoId?: string;
   /** A picture was expected but the camera was not available. */
   photoMissing?: true;
@@ -242,6 +242,8 @@ export type TemperatureLog = TemperatureValues & {
 /** When the tablet takes a picture: at every event, now and then, or never. */
 export const PHOTO_MODES = ['always', 'random', 'off'] as const;
 export type PhotoMode = (typeof PHOTO_MODES)[number];
+/** Clock-in pictures only serve to check recent events: they are deleted after this delay. */
+export const CLOCK_PHOTO_DAYS = 7;
 export type State = {
   entries: Entry[];
   employees: Employee[];

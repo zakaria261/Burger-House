@@ -93,7 +93,7 @@ Une API indisponible et une véritable coupure réseau sont signalées séparém
 
 ## Pointage des salariés
 
-La tablette du restaurant est connectée une fois au compte Pointage avec le code reçu par e-mail ; elle reste ensuite autorisée, sans autre validation. Le salarié tape son code à 4 chiffres, puis commence, met en pause, reprend ou termine son service. Une photo est prise au moment du pointage et n’est visible que par le responsable (réglage « Toujours », « Au hasard » ou « Jamais », suppression après 30 jours). Une fois en service, le salarié ouvre les onglets **Stock** (quantités et photos des produits, sans prix) et **Températures**.
+La tablette du restaurant est connectée une fois au compte Pointage avec le code reçu par e-mail ; elle reste ensuite autorisée, sans autre validation. Le salarié tape son code à 4 chiffres, puis commence, met en pause, reprend ou termine son service. Une photo est prise au moment du pointage et n’est visible que par le responsable (réglage « Toujours », « Au hasard » ou « Jamais », suppression après 7 jours). Une fois en service, le salarié ouvre les onglets **Stock** (quantités et photos des produits, sans prix) et **Températures**.
 
 Fonctionnement, garanties, limites, procédures d’incident et information des salariés : [docs/pointage-salaries.md](docs/pointage-salaries.md).
 
